@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Unofficial Mullvad Browser VPN</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <img src="icons/icon48.png" alt="" width="28" height="28" />
+      <div class="brand">
+        <h1>Mullvad Browser VPN</h1>
+        <span>unofficial · only this browser</span>
+      </div>
+      <span id="badge" class="badge off">OFF</span>
+    </header>
+
+    <main>
+      <section id="loginView" class="view" hidden>
+        <p class="lede">
+          Log in with the account number from your Mullvad app. The helper creates
+          one extra WireGuard device on your account.
+        </p>
+        <label class="field">
+          <span>Account number</span>
+          <input
+            id="accountInput"
+            type="text"
+            inputmode="numeric"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            placeholder="1234 5678 9012 3456"
+          />
+        </label>
+        <button id="loginButton" class="primary">Log in</button>
+        <button id="detectAccount" class="link">Fill from Mullvad app</button>
+        <p id="loginError" class="error" hidden></p>
+        <p id="loginLockdown" class="warn" hidden>
+          Lockdown mode is blocking Chrome traffic.
+          <button id="disableLockdown" class="link">Turn off lockdown</button>
+        </p>
+        <p class="fineprint">
+          The number is stored only on this Mac (permissions 0600) and is sent only
+          to api.mullvad.net.
+        </p>
+
+        <details id="appDeviceDetails" class="appDevice">
+          <summary>Use Mullvad desktop app device (experimental)</summary>
+          <p class="fineprint">
+            Shares the WireGuard key used by the desktop app, so this Mac uses only
+            one device slot. Keep the app disconnected while the extension is
+            connected.
+          </p>
+          <p class="fineprint">
+            Log in to the Mullvad app and leave it disconnected. Then click
+            <strong>Use app device</strong>; macOS may ask for authorization to
+            read the app's root-only key. If that does not work, run the fallback
+            command in Terminal:
+          </p>
+          <code id="importCommand" class="importCommand">bash "$HOME/Library/Application Support/MullvadBrowserVPN/native/import_app_device.sh"</code>
+          <div class="siteActions">
+            <button id="copyImportCommand" class="link">Copy command</button>
+            <button id="useAppDevice" class="add">Use app device</button>
+          </div>
+          <p class="fineprint">
+            After the app rotates its key, the next connect asks for authorization
+            again. If the prompt is cancelled, run the fallback command. Never
+            connect the app and the extension at the same time.
+          </p>
+        </details>
+      </section>
+
+      <section id="mainView" class="view" hidden>
+        <div id="siteBox" class="siteBox" hidden>
+          <div class="siteHeader">
+            <span>This site</span>
+            <strong id="currentDomain">—</strong>
+          </div>
+          <div class="siteScopeRow">
+            <span class="muted">Scope</span>
+            <span id="siteScope">—</span>
+          </div>
+          <div class="siteActions">
+            <button id="siteUseVpn" class="link">Route via VPN</button>
+            <button id="siteBypassVpn" class="link">Keep outside VPN</button>
+          </div>
+        </div>
+
+        <div id="statusCard" class="status">
+          <span id="statusDot" class="dot"></span>
+          <div class="statusText">
+            <strong id="statusTitle">Not protected</strong>
+            <span id="statusDetail">Chrome is using your normal connection.</span>
+          </div>
+        </div>
+
+        <button id="toggleButton" class="primary big">Turn on VPN</button>
+        <button id="retryButton" class="link retry" hidden>Retry VPN</button>
+
+        <div class="serverBox">
+          <div class="serverHeader">
+            <span>Server</span>
+            <button id="refreshServers" class="link" title="Refresh relay list">
+              Refresh
+            </button>
+          </div>
+          <label class="field compact">
+            <span>Search</span>
+            <input
+              id="serverSearch"
+              type="search"
+              placeholder="Country or city…"
+              autocomplete="off"
+            />
+          </label>
+          <label class="check">
+            <input id="multihop" type="checkbox" />
+            <span>
+              <strong>Multihop</strong>
+              <small>Use a separate entry and exit relay. Country and City below select the exit.</small>
+            </span>
+          </label>
+          <label class="field compact">
+            <span id="countryLabel">Country</span>
+            <select id="countrySelect">
+              <option value="auto">Automatic (nearest fast relay)</option>
+            </select>
+          </label>
+          <label class="field compact">
+            <span id="cityLabel">City</span>
+            <select id="citySelect">
+              <option value="auto">Automatic</option>
+            </select>
+          </label>
+          <div id="entryFields" hidden>
+            <label class="field compact">
+              <span>Entry country</span>
+              <select id="entryCountrySelect">
+                <option value="auto">Automatic (nearest fast relay)</option>
+              </select>
+            </label>
+            <label class="field compact">
+              <span>Entry city</span>
+              <select id="entryCitySelect">
+                <option value="auto">Automatic</option>
+              </select>
+            </label>
+            <p class="splitHint">
+              Entry and exit must be different relays. Both hops will use a
+              post-quantum preshared key when the setting is enabled.
+            </p>
+          </div>
+        </div>
+
+        <details id="settingsDetails" class="settings">
+          <summary>Settings</summary>
+          <label class="check">
+            <input id="killSwitch" type="checkbox" />
+            <span>
+              <strong>Kill switch</strong>
+              <small>Block Chrome traffic if the tunnel drops until you reconnect or turn it off.</small>
+            </span>
+          </label>
+          <label class="check">
+            <input id="lockdown" type="checkbox" />
+            <span>
+              <strong>Lockdown mode</strong>
+              <small>Keep Chrome blocked whenever the VPN is not connected. Turn this off to browse without VPN.</small>
+            </span>
+          </label>
+          <label class="check">
+            <input id="autoReconnect" type="checkbox" />
+            <span>
+              <strong>Auto-reconnect</strong>
+              <small>Retry automatically after a drop or browser restart.</small>
+            </span>
+          </label>
+          <label class="check">
+            <input id="autoConnect" type="checkbox" />
+            <span>
+              <strong>Connect on browser start</strong>
+              <small>Start the VPN automatically when the browser opens.</small>
+            </span>
+          </label>
+          <label class="check">
+            <input id="preferLocal" type="checkbox" />
+            <span>
+              <strong>Prefer my country</strong>
+              <small>Automatic picks the nearest relay in your country when available.</small>
+            </span>
+          </label>
+          <label class="check">
+            <input id="quantumResistant" type="checkbox" />
+            <span>
+              <strong>Quantum-resistant tunnel</strong>
+              <small>Negotiate a post-quantum preshared key with the relay.</small>
+            </span>
+          </label>
+          <label class="field compact">
+            <span>Anti-censorship</span>
+            <select id="obfuscation">
+              <option value="auto">Automatic (direct, then bridge)</option>
+              <option value="off">Off (direct WireGuard)</option>
+              <option value="shadowsocks">Shadowsocks bridge (UDP)</option>
+            </select>
+          </label>
+          <label class="field compact">
+            <span>Device IP version</span>
+            <select id="deviceIpVersion">
+              <option value="auto">Automatic (IPv4)</option>
+              <option value="ipv4">IPv4</option>
+            </select>
+          </label>
+          <p class="fineprint">
+            This build is IPv4-only; IPv6 is not supported yet.
+          </p>
+          <label class="check">
+            <input id="notifications" type="checkbox" />
+            <span>
+              <strong>Notifications</strong>
+              <small>Show a system notification on connect, reconnect and errors.</small>
+            </span>
+          </label>
+          <label class="field compact">
+            <span>Proxy scope</span>
+            <select id="splitMode">
+              <option value="all">Whole browser</option>
+              <option value="sites">Only selected domains</option>
+              <option value="exclude">Whole browser except selected domains</option>
+            </select>
+          </label>
+          <label class="check">
+            <input id="bypassLan" type="checkbox" />
+            <span>
+              <strong>Bypass local network</strong>
+              <small>Send localhost, *.local and private LAN addresses directly, not through the VPN.</small>
+            </span>
+          </label>
+          <label class="check">
+            <input id="protectIncognito" type="checkbox" />
+            <span>
+              <strong>Protect incognito windows</strong>
+              <small>Apply the VPN and split tunneling to incognito windows. Requires "Allow in incognito" for this extension.</small>
+            </span>
+          </label>
+          <p id="incognitoWarning" class="warn" hidden></p>
+          <div class="field compact" id="sitesField" hidden>
+            <div class="sitesHeader">
+              <span id="sitesLabel">Domains to route through VPN</span>
+            </div>
+            <textarea
+              id="sitesInput"
+              rows="4"
+              spellcheck="false"
+              placeholder="# one rule per line&#10;example.com&#10;*.example.org&#10;ads*.example.net&#10;192.168.1.0/24"
+            ></textarea>
+            <div class="siteActions">
+              <button id="exportSites" class="link">Export</button>
+              <button id="importSites" class="link">Import</button>
+              <input id="importSitesFile" type="file" accept=".txt,text/plain" hidden />
+            </div>
+          </div>
+          <p id="splitHint" class="splitHint"></p>
+          <button id="saveSites" class="link" hidden>Save domains</button>
+          <p class="fineprint">
+            Rules can be domains (example.com also matches subdomains), wildcards
+            (*.example.com or ads*.example.com), IPv4 addresses or CIDR ranges
+            (192.168.1.0/24). Lines starting with # are ignored. WebRTC is
+            disabled in whole-browser and except modes; in only-selected mode it
+            is not, unless lockdown is on.
+          </p>
+        </details>
+
+        <details id="dnsBlockersDetails" class="settings">
+          <summary>DNS content blockers</summary>
+          <p class="fineprint">
+            Filtering happens inside the tunnel using Mullvad's DNS resolver.
+            It applies to hostnames resolved by this browser profile.
+          </p>
+          <label class="check">
+            <input id="blockAds" type="checkbox" />
+            <span>
+              <strong>Ads</strong>
+              <small>Block advertising domains.</small>
+            </span>
+          </label>
+          <label class="check">
+            <input id="blockTrackers" type="checkbox" />
+            <span>
+              <strong>Trackers</strong>
+              <small>Block tracking and analytics domains.</small>
+            </span>
+          </label>
+          <label class="check">
+            <input id="blockMalware" type="checkbox" />
+            <span>
+              <strong>Malware</strong>
+              <small>Block known malicious domains.</small>
+            </span>
+          </label>
+          <label class="check">
+            <input id="blockGambling" type="checkbox" />
+            <span>
+              <strong>Gambling</strong>
+              <small>Block gambling domains.</small>
+            </span>
+          </label>
+          <label class="check">
+            <input id="blockAdult" type="checkbox" />
+            <span>
+              <strong>Adult content</strong>
+              <small>Block adult domains.</small>
+            </span>
+          </label>
+          <label class="check">
+            <input id="blockSocial" type="checkbox" />
+            <span>
+              <strong>Social media</strong>
+              <small>Block social media domains.</small>
+            </span>
+          </label>
+        </details>
+
+        <div class="accountBox">
+          <div class="accountRow">
+            <span class="muted">Account</span>
+            <span id="accountMasked">—</span>
+          </div>
+          <div class="accountRow">
+            <span class="muted">Profile</span>
+            <span id="profileId">—</span>
+          </div>
+          <div class="accountRow">
+            <span class="muted">Device</span>
+            <span id="deviceName">—</span>
+          </div>
+          <div class="accountRow">
+            <span class="muted">Device slots</span>
+            <span id="deviceSlots">—</span>
+          </div>
+          <div class="accountRow">
+            <span class="muted">DNS blocking</span>
+            <span id="dnsBlocking">Off</span>
+          </div>
+          <div class="accountRow">
+            <span class="muted">Paid until</span>
+            <span id="accountExpiry">—</span>
+          </div>
+
+          <p id="appDeviceWarning" class="warn" hidden>
+            Experimental: this VPN uses the Mullvad desktop app's device key. Keep
+            the app disconnected while connected here. After key rotation the next
+            connect asks macOS for authorization automatically.
+          </p>
+
+          <p id="deviceWarning" class="warn" hidden>
+            All device slots are in use. Revoke an old device before connecting.
+            <button id="manageDevices" class="link">Manage devices</button>
+          </p>
+
+          <details id="devicesDetails" class="devices">
+            <summary>Devices <span id="deviceCount"></span></summary>
+            <div id="deviceList">Open to load devices.</div>
+          </details>
+
+          <button id="logoutButton" class="link danger">Log out and revoke device</button>
+        </div>
+
+        <p class="note">
+          Only traffic from this Chrome profile goes through Mullvad. Other apps on
+          this Mac are unaffected. Each Brave profile has its own tunnel, settings
+          and split tunneling list; app-device mode can be used by one profile at
+          a time.
+        </p>
+      </section>
+
+      <p id="globalError" class="error" hidden></p>
+      <p id="notice" class="notice" hidden></p>
+
+      <details id="diagnoseDetails" class="diagnose">
+        <summary>Diagnostics</summary>
+        <pre id="diagnoseOutput">Open the extension to load diagnostics.</pre>
+        <button id="copyDiagnose" class="link">Copy diagnostics</button>
+      </details>
+    </main>
+
+    <footer>
+      <span>Unofficial · uses your Mullvad account</span>
+      <span class="versionLine">
+        <span id="helperInfo" class="helper">helper: …</span>
+        <span id="version">v0.15.0</span>
+      </span>
+    </footer>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

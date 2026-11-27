@@ -1,0 +1,31 @@
+[package]
+name = "mullvad-browser-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Userspace WireGuard SOCKS5 helper for the browser extension (Rust prototype)"
+license = "GPL-3.0-only"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+env_logger = "0.11"
+hickory-proto = { version = "0.26", default-features = false, features = ["std"] }
+libc = "0.2"
+log = "0.4"
+parking_lot = "0.12"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shadowsocks = { version = "1.25", default-features = false, features = ["aead-cipher", "stream-cipher"] }
+smoltcp = { version = "0.12", default-features = false, features = ["medium-ip", "proto-ipv4", "socket-udp", "std", "log"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+talpid-tunnel-config-client = { git = "https://github.com/mullvad/mullvadvpn-app", package = "talpid-tunnel-config-client" }
+talpid-types = { git = "https://github.com/mullvad/mullvadvpn-app", package = "talpid-types" }
+wireguard-netstack = "0.3.0"
+x25519-dalek = { version = "2", features = ["static_secrets"] }

@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "Unofficial Mullvad Browser VPN",
+  "version": "0.15.0",
+  "description": "Route only this browser through Mullvad WireGuard, using your own Mullvad account.",
+  "minimum_chrome_version": "116",
+  "incognito": "spanning",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApm7lR1/ZikpZodK2xrS9tG7cOHLhAOWiSSnUAsM8FBU1XkuhWzf2bh2Fdp/rD3zbVisrg3yl2u3yWFRfk1CFP1g0Xf7MEVihdOKDkaSSfWzkaCyL+IzcuZzT+AyBFKwVCrNdc7LWLRlk1sIW5gvZLlkl4wC01XyrAHF6O97G4LhwCbGkTwslNCHkAlP7nxvspHHIPhwu2uSAP5ClzzAmMwcw0PT8FjABIlWWPXmngKwa2cLfpG6m0S06j0saN1tZCvS0szXdHKiv1Uon0zyiswa6hN9hcVuTj2hNlMm3+eA/vT8uVtnF5uItEkRPa0JwoQqcdA0Dk23MvK+78dVg/wIDAQAB",
+  "permissions": [
+    "proxy",
+    "storage",
+    "nativeMessaging",
+    "privacy",
+    "alarms",
+    "notifications",
+    "activeTab",
+    "contextMenus",
+    "tabs"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Unofficial Mullvad Browser VPN",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

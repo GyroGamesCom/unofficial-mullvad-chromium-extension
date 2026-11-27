@@ -1,0 +1,27 @@
+UNOFFICIAL MULLVAD CHROMIUM EXTENSION
+Third-party notices
+
+This release contains:
+
+1. The browser extension and repository code, licensed under the MIT License.
+   See LICENSE-MIT.
+
+2. mullvad-browser-host, licensed under GNU GPL version 3 only.
+   See LICENSE-GPL-3.0.
+
+   The helper links against GPL-3.0 components, including wireguard-netstack
+   and talpid-tunnel-config-client from the Mullvad VPN repository.
+
+Corresponding source code:
+
+  https://github.com/GyroGamesCom/unofficial-mullvad-chromium-extension
+
+The source tree includes Cargo.lock, build scripts and all changes needed to
+rebuild the helper.
+
+Mullvad is a trademark of Mullvad VPN AB. This project is not affiliated with,
+endorsed by, or supported by Mullvad VPN AB. It uses Mullvad's public API and
+relay network with the user's own account.
+
+This is an unsigned, unaudited personal project. It is provided without
+warranty. Use it at your own risk.

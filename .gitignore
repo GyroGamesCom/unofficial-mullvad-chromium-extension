@@ -1,0 +1,8 @@
+native/bin/wireproxy
+native/run_host.sh
+rust-helper/target/
+rust-helper/dist/
+dist/
+__pycache__/
+*.pyc
+.DS_Store
