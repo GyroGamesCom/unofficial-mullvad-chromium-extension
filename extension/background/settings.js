@@ -41,6 +41,9 @@ export const DEFAULT_SETTINGS = {
   sites: [],
   bypassLan: true,
   protectIncognito: false,
+  // Experimental: a page script and a request header rule that report
+  // common values (see fingerprint.js). Independent of the tunnel.
+  fingerprintProtection: false,
 };
 
 export const DEFAULT_VPN = {

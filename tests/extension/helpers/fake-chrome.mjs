@@ -48,7 +48,14 @@ function event() {
  *   pushes an arbitrary message to the extension.
  * - `fake.proxyGate` (a promise or null) delays proxy.settings.set.
  * - `fake.privacy` holds the chrome.privacy.network values (see below);
- *   `fake.resetBrowser()` forgets proxy and privacy values.
+ *   `fake.resetBrowser()` forgets proxy, privacy, registered scripts,
+ *   dynamic rules and granted origins.
+ * - `fake.scripts` (registered content scripts), `fake.rules` (dynamic
+ *   declarativeNetRequest rules) and `fake.origins` (granted host
+ *   permissions) back chrome.scripting, chrome.declarativeNetRequest and
+ *   chrome.permissions; `fake.apiCalls` records every call to them as
+ *   [name, argument]. `fake.apiErrors[name]` (an Error) makes that call
+ *   throw, and `fake.permissionAnswer` is what permissions.request grants.
  */
 export function installFakeChrome() {
   const fake = {
@@ -60,6 +67,12 @@ export function installFakeChrome() {
     userProxy: null,
     proxyGate: null,
     calls: [],
+    apiCalls: [],
+    apiErrors: {},
+    scripts: [],
+    rules: [],
+    origins: [],
+    permissionAnswer: true,
     notifications: [],
     broadcasts: [],
     native: {
@@ -91,6 +104,94 @@ export function installFakeChrome() {
     },
     get: async () => ({}),
   });
+
+  // chrome.scripting, chrome.declarativeNetRequest and chrome.permissions.
+  const record = (name, argument) => {
+    fake.apiCalls.push([name, structuredClone(argument)]);
+    if (fake.apiErrors[name]) throw fake.apiErrors[name];
+  };
+  const permissionEvents = { onAdded: event(), onRemoved: event() };
+  const covers = (origins) =>
+    origins.every((origin) => fake.origins.includes(origin));
+  const scripting = {
+    async getRegisteredContentScripts(filter) {
+      record("scripting.getRegisteredContentScripts", filter);
+      const ids = filter && filter.ids;
+      return structuredClone(fake.scripts.filter((script) => !ids || ids.includes(script.id)));
+    },
+    async registerContentScripts(scripts) {
+      record("scripting.registerContentScripts", scripts);
+      for (const script of scripts) {
+        // Like Chrome: a duplicate id fails the whole call.
+        if (fake.scripts.some((item) => item.id === script.id)) {
+          throw new Error(`Duplicate script ID '${script.id}'`);
+        }
+      }
+      fake.scripts.push(...structuredClone(scripts));
+    },
+    async updateContentScripts(scripts) {
+      record("scripting.updateContentScripts", scripts);
+      for (const script of scripts) {
+        const index = fake.scripts.findIndex((item) => item.id === script.id);
+        if (index === -1) throw new Error(`Script with ID '${script.id}' does not exist.`);
+        fake.scripts[index] = { ...fake.scripts[index], ...structuredClone(script) };
+      }
+    },
+    async unregisterContentScripts(filter) {
+      record("scripting.unregisterContentScripts", filter);
+      const ids = filter && filter.ids;
+      fake.scripts = fake.scripts.filter((script) => ids && !ids.includes(script.id));
+    },
+  };
+  const declarativeNetRequest = {
+    async getDynamicRules() {
+      record("declarativeNetRequest.getDynamicRules", null);
+      return structuredClone(fake.rules);
+    },
+    async updateDynamicRules(options) {
+      record("declarativeNetRequest.updateDynamicRules", options);
+      const remove = new Set((options && options.removeRuleIds) || []);
+      const next = fake.rules.filter((rule) => !remove.has(rule.id));
+      for (const rule of (options && options.addRules) || []) {
+        if (next.some((item) => item.id === rule.id)) {
+          throw new Error(`Rule with id ${rule.id} does not have a unique ID.`);
+        }
+        next.push(structuredClone(rule));
+      }
+      fake.rules = next;
+    },
+  };
+  const permissions = {
+    ...permissionEvents,
+    async contains(request) {
+      record("permissions.contains", request);
+      return covers((request && request.origins) || []);
+    },
+    async getAll() {
+      record("permissions.getAll", null);
+      return { permissions: [], origins: [...fake.origins] };
+    },
+    async request(request) {
+      record("permissions.request", request);
+      if (!fake.permissionAnswer) return false;
+      const added = ((request && request.origins) || []).filter((origin) => !fake.origins.includes(origin));
+      fake.origins.push(...added);
+      if (added.length) {
+        for (const fn of permissionEvents.onAdded.listeners) fn({ permissions: [], origins: added });
+      }
+      return true;
+    },
+    async remove(request) {
+      record("permissions.remove", request);
+      const wanted = (request && request.origins) || [];
+      const removed = fake.origins.filter((origin) => wanted.includes(origin));
+      fake.origins = fake.origins.filter((origin) => !wanted.includes(origin));
+      if (removed.length) {
+        for (const fn of permissionEvents.onRemoved.listeners) fn({ permissions: [], origins: removed });
+      }
+      return removed.length > 0;
+    },
+  };
 
   globalThis.chrome = {
     runtime: {
@@ -194,11 +295,20 @@ export function installFakeChrome() {
     contextMenus: { create() {}, onClicked: event() },
     alarms: { create() {}, onAlarm: event() },
     tabs: { query: async () => [] },
+    scripting,
+    declarativeNetRequest,
+    permissions,
   };
   fake.resetBrowser = () => {
     fake.proxy = {};
     fake.privacy.webRTCIPHandlingPolicy = {};
     fake.privacy.networkPredictionEnabled = {};
+    fake.scripts = [];
+    fake.rules = [];
+    fake.origins = [];
+    fake.apiCalls = [];
+    fake.apiErrors = {};
+    fake.permissionAnswer = true;
   };
   return fake;
 }

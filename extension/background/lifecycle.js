@@ -4,6 +4,7 @@
 
 import { scheduleReconnect, syncStatus } from "./connection.js";
 import { setupContextMenus } from "./context-menus.js";
+import { reconcileFingerprintProtection } from "./fingerprint.js";
 import { applyDisconnectedProxyState, enforceIdleProxyState } from "./lockdown.js";
 import { platformFromBrowserOs } from "../shared/platform.js";
 import { noteBrowserPlatform } from "./helper-info.js";
@@ -288,12 +289,24 @@ async function learnBrowserPlatform() {
   }
 }
 
+/**
+ * chrome.permissions.onAdded / onRemoved listener: site access was granted
+ * or taken back (in the popup's prompt or on the extensions page).
+ */
+export async function onPermissionsChanged() {
+  await ensureStateLoaded();
+  await reconcileFingerprintProtection();
+  broadcast();
+}
+
 /** Runs every time the service worker starts. */
 export async function init() {
   void learnBrowserPlatform();
   await ensureStateLoaded();
   setupContextMenus();
   setBadge(state.vpn.status);
+  // Not awaited: the tunnel never waits for fingerprint protection.
+  void reconcileFingerprintProtection();
   // On the first worker of a browser session (onStartup is on its way) or
   // of a reloaded / updated extension the stored tunnel is gone: decide
   // once, here or in onStartup, instead of asking a fresh helper about a

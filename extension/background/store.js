@@ -13,6 +13,7 @@
 
 import { credentialsPublicState } from "./credentials.js";
 import { deviceInfoPublicState } from "./device-info.js";
+import { fingerprintPublicState } from "./fingerprint-status.js";
 import { helperPublicState } from "./helper-info.js";
 import { session } from "./session.js";
 import {
@@ -95,6 +96,8 @@ export function publicState() {
     credentials: credentialsPublicState(),
     device: deviceInfoPublicState(),
     helper: helperPublicState(),
+    // Fingerprint protection: page script registered, site access, error.
+    fingerprint: fingerprintPublicState(),
     // What a running connection attempt is doing (see session.progress).
     progress: state.vpn.status === "connecting" ? session.progress : null,
   };

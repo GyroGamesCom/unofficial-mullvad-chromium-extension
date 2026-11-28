@@ -12,6 +12,7 @@ import {
 import { patchAffectsTunnel } from "../shared/settings.js";
 import { planSitePreference } from "../shared/sites.js";
 import { scheduleTunnelReconnect } from "./connection.js";
+import { reconcileFingerprintProtection, releaseSiteAccess } from "./fingerprint.js";
 import { helperInfoKnown, helperMethods } from "./helper-info.js";
 import {
   applyBlockedProxy,
@@ -79,6 +80,11 @@ export async function updateSettings(patch) {
 
   setBadge(state.vpn.status);
   await persist();
+  if ("fingerprintProtection" in patch) {
+    // Neither rejects: a failure is shown in the popup, the setting stays.
+    await reconcileFingerprintProtection();
+    if (!next.fingerprintProtection) await releaseSiteAccess();
+  }
   broadcast();
   if (patchAffectsTunnel(patch, state.location)) scheduleTunnelReconnect();
   return publicState();

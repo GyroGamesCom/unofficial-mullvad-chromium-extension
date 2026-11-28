@@ -12,7 +12,7 @@ const EXT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../ex
 
 function moduleFiles() {
   const files = [];
-  for (const dir of ["", "background", "popup", "shared"]) {
+  for (const dir of ["", "background", "content", "popup", "shared"]) {
     for (const name of fs.readdirSync(path.join(EXT, dir))) {
       if (name.endsWith(".js")) files.push(path.join(EXT, dir, name));
     }
@@ -36,6 +36,7 @@ test("pure modules load without a chrome global", async () => {
     "background/pac.js",
     "background/backoff.js",
     "background/vpn-state.js",
+    "background/fingerprint-status.js",
     "popup/format.js",
   ]) {
     const code = fs
@@ -108,6 +109,9 @@ test("background.js registers every listener synchronously, once", async () => {
         networkPredictionEnabled: { set: async () => {}, clear: async () => {} },
       },
     },
+    scripting: api("scripting"),
+    declarativeNetRequest: api("declarativeNetRequest"),
+    permissions: api("permissions"),
   };
   try {
     await import(pathToFileURL(path.join(EXT, "background.js")).href);
@@ -115,6 +119,8 @@ test("background.js registers every listener synchronously, once", async () => {
     assert.deepEqual(registered.sort(), [
       "alarms.onAlarm",
       "contextMenus.onClicked",
+      "permissions.onAdded",
+      "permissions.onRemoved",
       "runtime.onInstalled",
       "runtime.onMessage",
       "runtime.onStartup",
@@ -132,7 +138,7 @@ test("only background.js registers chrome.* event listeners", () => {
     const rel = path.relative(EXT, file);
     const source = fs.readFileSync(file, "utf8");
     const count = (source.match(/chrome\.[A-Za-z.]+\.addListener\(/g) || []).length;
-    if (rel === "background.js") assert.equal(count, 6);
+    if (rel === "background.js") assert.equal(count, 8);
     else if (rel === "popup/bind.js") assert.equal(count, 1); // popup broadcast listener
     else assert.equal(count, 0, rel);
   }

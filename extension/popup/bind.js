@@ -9,6 +9,7 @@ import {
   onDetectAccount,
   onDiagnose,
   onLogin,
+  onAllowSiteAccess,
   onLogout,
   onRetryCredentials,
   onToggle,
@@ -16,6 +17,7 @@ import {
   saveLocation,
   saveSettings,
   saveSites,
+  setFingerprintProtection,
   setSitePreference,
 } from "./actions.js";
 import { loadDevices } from "./devices.js";
@@ -144,6 +146,14 @@ export function bind() {
   );
   $("protectIncognito").addEventListener("change", () =>
     saveSettings({ protectIncognito: $("protectIncognito").checked })
+  );
+  // The permission request inside must stay the first call (user gesture).
+  $("fingerprintProtection").addEventListener("change", () =>
+    setFingerprintProtection($("fingerprintProtection").checked)
+  );
+  $("fingerprintAllow").addEventListener("click", onAllowSiteAccess);
+  $("disableFingerprint").addEventListener("click", () =>
+    setFingerprintProtection(false)
   );
   $("splitMode").addEventListener("change", async () => {
     const mode = $("splitMode").value;

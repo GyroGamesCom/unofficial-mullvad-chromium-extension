@@ -67,6 +67,9 @@ if (state.vpn.status === "connecting") {
   };
 }
 
+/** Whether the preview "granted" access to every site (permissions.request). */
+let siteAccess = Boolean(state.fingerprint && state.fingerprint.access === "all");
+
 function helperMissingError() {
   return {
     ok: false,
@@ -121,6 +124,11 @@ function answer(message) {
       if (typeof state.settings.sites === "string") {
         state.settings.sites = state.settings.sites.split(/\s+/).filter(Boolean);
       }
+      state.fingerprint = {
+        registered: Boolean(state.settings.fingerprintProtection),
+        access: siteAccess ? "all" : "none",
+        error: "",
+      };
       return { ok: true, state: structuredClone(state) };
     case "setLocation":
       state.location = { country: message.country || "auto", city: message.city || "auto" };
@@ -170,7 +178,54 @@ const fakeChrome = {
   tabs: {
     query: async () => (scenario.currentUrl ? [{ id: 1, url: scenario.currentUrl }] : []),
   },
+  permissions: {
+    onAdded: event(),
+    onRemoved: event(),
+    contains: async () => siteAccess,
+    getAll: async () => ({ permissions: [], origins: siteAccess ? ["<all_urls>"] : [] }),
+    request: async () => {
+      siteAccess = true;
+      state.fingerprint = { ...state.fingerprint, access: "all" };
+      return true;
+    },
+    remove: async () => {
+      const had = siteAccess;
+      siteAccess = false;
+      state.fingerprint = { ...state.fingerprint, access: "none" };
+      return had;
+    },
+  },
 };
+
+// Nothing the popup shows may depend on the machine that renders the
+// preview: pin the language list, and the time zone and locale that dates
+// and the fingerprint hint read.
+const PREVIEW_LANGUAGES = Object.freeze(["en-US", "en"]);
+const PREVIEW_LOCALE = "en-US";
+const PREVIEW_TIME_ZONE = "UTC";
+Object.defineProperty(navigator, "languages", { get: () => PREVIEW_LANGUAGES, configurable: true });
+Object.defineProperty(navigator, "language", { get: () => PREVIEW_LANGUAGES[0], configurable: true });
+const NativeDateTimeFormat = Intl.DateTimeFormat;
+function PreviewDateTimeFormat(locales, options) {
+  const pinned = options && options.timeZone !== undefined ? options : { ...(options || {}), timeZone: PREVIEW_TIME_ZONE };
+  return new NativeDateTimeFormat(locales === undefined ? PREVIEW_LOCALE : locales, pinned);
+}
+Object.setPrototypeOf(PreviewDateTimeFormat, NativeDateTimeFormat);
+PreviewDateTimeFormat.prototype = NativeDateTimeFormat.prototype;
+Object.defineProperty(Intl, "DateTimeFormat", { value: PreviewDateTimeFormat, configurable: true, writable: true });
+for (const name of ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"]) {
+  const native = Date.prototype[name];
+  Object.defineProperty(Date.prototype, name, {
+    value(locales, options) {
+      return native.call(this, locales === undefined ? PREVIEW_LOCALE : locales, {
+        timeZone: PREVIEW_TIME_ZONE,
+        ...(options || {}),
+      });
+    },
+    configurable: true,
+    writable: true,
+  });
+}
 
 Object.defineProperty(window, "chrome", {
   value: fakeChrome,

@@ -136,6 +136,68 @@ export async function saveSettings(patch) {
   }
 }
 
+/** The optional host permission fingerprint protection needs. */
+const ALL_SITES = { origins: ["<all_urls>"] };
+
+/**
+ * Ask for access to every site. Must be called before anything else in a
+ * click or change handler: the prompt needs the user's gesture. Resolves
+ * to true when access is granted, false otherwise.
+ */
+function requestSiteAccess() {
+  try {
+    return Promise.resolve(chrome.permissions.request(ALL_SITES)).then(
+      (granted) => granted === true,
+      () => false
+    );
+  } catch (error) {
+    return Promise.resolve(false);
+  }
+}
+
+const RELOAD_TABS = "Reload open tabs to apply it.";
+
+/**
+ * Turn fingerprint protection on or off. Turning it on asks for access to
+ * every site first and saves the setting without waiting for the answer:
+ * the prompt may close the popup, and the service worker finishes the job
+ * when access is granted. If the popup is still open and access is
+ * refused, the setting is turned off again.
+ */
+export function setFingerprintProtection(enabled) {
+  if (enabled) {
+    const granted = requestSiteAccess();
+    const saved = saveSettings({ fingerprintProtection: true });
+    return finishFingerprintOn(granted, saved);
+  }
+  return saveSettings({ fingerprintProtection: false }).then((saved) => {
+    if (saved) showNotice("Fingerprint protection is off. " + RELOAD_TABS);
+    return saved;
+  });
+}
+
+async function finishFingerprintOn(granted, saved) {
+  const [allowed, ok] = await Promise.all([granted, saved]);
+  if (!ok) return false;
+  if (allowed) {
+    showNotice("Fingerprint protection is on. " + RELOAD_TABS);
+    return true;
+  }
+  await saveSettings({ fingerprintProtection: false });
+  showError("Fingerprint protection needs access to all sites, so it was turned off.");
+  return false;
+}
+
+/** "Allow site access" under the toggle, while access is missing. */
+export function onAllowSiteAccess() {
+  return requestSiteAccess().then(async (allowed) => {
+    await refreshFromBackground();
+    if (allowed) showNotice("Site access allowed. " + RELOAD_TABS);
+    else showError("Site access was not allowed.");
+    return allowed;
+  });
+}
+
 export async function saveLocation() {
   if (!state) return;
   const country = $("countrySelect").value;

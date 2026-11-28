@@ -116,6 +116,7 @@ export const BASE = {
       sites: [],
       bypassLan: true,
       protectIncognito: false,
+      fingerprintProtection: false,
     },
     incognitoError: null,
     profileId: "00000000-0000-4000-8000-000000000000",
@@ -127,6 +128,7 @@ export const BASE = {
       storageFromStatus: true,
     },
     device: { hasIpv6: true },
+    fingerprint: { registered: false, access: "none", error: "" },
     // `version` and `platform` are filled in by fake-chrome.js.
     helper: {
       known: true,

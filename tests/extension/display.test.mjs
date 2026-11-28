@@ -14,6 +14,9 @@ import {
 import {
   badgeFor,
   dnsBlockingLabel,
+  exitCountryCode,
+  fingerprintHint,
+  fingerprintWarning,
   ipVersionLine,
   ipv6Note,
   profileLabel,
@@ -205,5 +208,81 @@ describe("popup format", () => {
     assert.deepEqual(siteScope("example.org", "exclude", ["example.com"]), {
       viaVpn: true, canUse: false, canBypass: true,
     });
+  });
+});
+
+describe("fingerprint protection in the popup", () => {
+  const RELAY = { hostname: "se-got-wg-001", country: "Country A", city: "City A", location: "se-got" };
+  // Injected, so the zones need not be real ones.
+  const ZONES = { se: ["Etc/GMT-1"], us: ["America/New_York", "America/Chicago"] };
+  const zonesForCountry = (code) => ZONES[code] || [];
+  const base = {
+    connected: true,
+    enabled: false,
+    relay: RELAY,
+    timeZone: "Etc/GMT-1",
+    languages: ["en-US", "en"],
+    zonesForCountry,
+  };
+
+  test("exitCountryCode reads the location code, else the host name", () => {
+    assert.equal(exitCountryCode(RELAY), "se");
+    assert.equal(exitCountryCode({ hostname: "se-got-wg-001" }), "se");
+    assert.equal(exitCountryCode({ hostname: "x" }), null);
+    assert.equal(exitCountryCode(null), null);
+  });
+
+  test("no hint when the time zone matches the exit and one language is used", () => {
+    assert.equal(fingerprintHint(base), "");
+  });
+
+  test("a time zone outside the exit country", () => {
+    const hint = fingerprintHint({ ...base, timeZone: "America/New_York" });
+    assert.match(hint, /a time zone that may not match the VPN location/);
+    assert.match(hint, /UTC and English/);
+    assert.ok(!hint.includes("America"), "never names the zone");
+  });
+
+  test("more than one base language", () => {
+    const hint = fingerprintHint({ ...base, languages: ["en-US", "en", "sv-SE", "sv"] });
+    assert.match(hint, /a language list/);
+    assert.ok(!/time zone/.test(hint));
+    assert.ok(!/\bsv\b|en-US/.test(hint), "never lists the languages");
+  });
+
+  test("both at once", () => {
+    const hint = fingerprintHint({ ...base, timeZone: "America/New_York", languages: ["en", "sv"] });
+    assert.match(hint, /a time zone and a language list/);
+  });
+
+  test("the host name stands in for a missing location code", () => {
+    const relay = { hostname: "se-got-wg-001" };
+    assert.notEqual(fingerprintHint({ ...base, relay, timeZone: "America/New_York" }), "");
+  });
+
+  test("an unknown country or an empty zone list is no time-zone reason", () => {
+    for (const relay of [{ hostname: "x" }, { hostname: "zz-abc-wg-001" }, null]) {
+      assert.equal(fingerprintHint({ ...base, relay, timeZone: "America/New_York" }), "");
+    }
+  });
+
+  test("only while connected with protection off", () => {
+    const loud = { ...base, timeZone: "America/New_York", languages: ["en", "sv"] };
+    assert.equal(fingerprintHint({ ...loud, connected: false }), "");
+    assert.equal(fingerprintHint({ ...loud, enabled: true }), "");
+    assert.equal(fingerprintHint(), "");
+  });
+
+  test("fingerprintWarning: missing access or a failed setup while on", () => {
+    const on = { fingerprintProtection: true };
+    assert.equal(fingerprintWarning(on, { registered: true, access: "all", error: "" }), "");
+    assert.match(fingerprintWarning(on, { registered: true, access: "none", error: "" }), /access to all sites/);
+    assert.match(fingerprintWarning(on, { registered: true, access: "some", error: "" }), /Only sites/);
+    assert.match(
+      fingerprintWarning(on, { registered: false, access: "all", error: "page script: failed" }),
+      /could not be set up: page script: failed/
+    );
+    assert.equal(fingerprintWarning({ fingerprintProtection: false }, { access: "none" }), "");
+    assert.equal(fingerprintWarning(on, null), "");
   });
 });

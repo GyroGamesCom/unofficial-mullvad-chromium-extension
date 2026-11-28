@@ -19,7 +19,12 @@
  *   connection.js   connect / reconnect / sync state machine
  *   account.js      login, logout, devices, relay list
  *   preferences.js  settings, location, per-site scope
+ *   fingerprint.js  fingerprint protection: page script and header rule
+ *   fingerprint-status.js  its in-memory status for the popup
  *   context-menus.js, router.js, lifecycle.js   event handlers
+ *
+ * content/fingerprint.js is not part of the worker: it is the page script
+ * that fingerprint.js registers while fingerprint protection is on.
  *
  * MV3 requires every event listener to be registered synchronously on the
  * first evaluation of the worker, so all of them are added here, at top
@@ -32,6 +37,7 @@ import {
   init,
   onAlarm,
   onInstalled,
+  onPermissionsChanged,
   onStartup,
   onSuspend,
 } from "./background/lifecycle.js";
@@ -46,5 +52,7 @@ chrome.runtime.onInstalled.addListener(onInstalled);
 chrome.runtime.onStartup.addListener(onStartup);
 chrome.alarms.onAlarm.addListener(onAlarm);
 chrome.runtime.onSuspend.addListener(onSuspend);
+chrome.permissions.onAdded.addListener(onPermissionsChanged);
+chrome.permissions.onRemoved.addListener(onPermissionsChanged);
 
 void init();

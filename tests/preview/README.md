@@ -60,6 +60,8 @@ Everything is fictional: places such as "Exampleland / Sample City", relays
 `aa-one-wg-001` and `bb-two-wg-002`, documentation addresses (203.0.113.42,
 2001:db8::42) and the account `0000 **** **** 0000`. The extension and helper
 versions are read from `extension/manifest.json` and the helper source.
-`fake-chrome.js` answers the popup's messages. `preview.test.mjs` checks that
+`fake-chrome.js` answers the popup's messages and pins the language list
+(`en-US`, `en`), the locale and the time zone (UTC), so dates and the
+fingerprint hint do not depend on the machine that renders the preview. `preview.test.mjs` checks that
 the data stays anonymous and that the server answers every scenario; it runs
 with the extension tests (`node --test tests/extension/ tests/preview/`).

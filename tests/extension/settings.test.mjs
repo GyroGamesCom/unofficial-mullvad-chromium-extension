@@ -41,7 +41,7 @@ describe("defaults", () => {
     assert.deepEqual(Object.keys(DEFAULT_SETTINGS).sort(), [
       "autoConnect", "autoReconnect", "blockAds", "blockAdult", "blockGambling",
       "blockMalware", "blockSocial", "blockTrackers", "bypassLan", "deviceIpVersion",
-      "entryCity", "entryCountry", "killSwitch", "lockdown", "multihop",
+      "entryCity", "entryCountry", "fingerprintProtection", "killSwitch", "lockdown", "multihop",
       "notifications", "obfuscation", "preferLocal", "protectIncognito",
       "quantumResistant", "sites", "splitMode",
     ]);

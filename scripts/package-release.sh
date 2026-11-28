@@ -120,7 +120,8 @@ find "$STAGE/extension" -name '.DS_Store' -delete
 
 # The service worker and popup are ES modules split across background/,
 # popup/ and shared/. A bundle without them loads but cannot start.
-for module_dir in background popup shared; do
+# content/ holds the page script that fingerprint protection registers.
+for module_dir in background content popup shared; do
   [ -n "$(find "$STAGE/extension/$module_dir" -name '*.js' 2>/dev/null)" ] || {
     printf 'error: release bundle is missing extension/%s/*.js\n' "$module_dir" >&2
     exit 1

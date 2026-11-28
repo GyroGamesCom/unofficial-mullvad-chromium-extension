@@ -19,6 +19,8 @@ import {
   connectingDetail,
   credentialStorageLine,
   dnsBlockingLabel,
+  fingerprintHint,
+  fingerprintWarning,
   formatDate,
   ipv6Note,
   ipVersionLine,
@@ -304,6 +306,62 @@ function applySettingsToUi() {
   }
 
   $("splitHint").textContent = splitHint(settings);
+  renderFingerprint();
+}
+
+/** A time zone name in the form this browser reports it, or null. */
+function canonicalTimeZone(zone) {
+  try {
+    return new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions().timeZone;
+  } catch (error) {
+    return null;
+  }
+}
+
+function systemTimeZone() {
+  try {
+    return canonicalTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  } catch (error) {
+    return null;
+  }
+}
+
+/** The time zones of a country ("se"), or [] when the browser does not know. */
+function zonesForCountry(code) {
+  try {
+    const locale = new Intl.Locale("und-" + String(code).toUpperCase());
+    const zones =
+      (typeof locale.getTimeZones === "function" ? locale.getTimeZones() : locale.timeZones) || [];
+    return zones.map(canonicalTimeZone).filter(Boolean);
+  } catch (error) {
+    return [];
+  }
+}
+
+/**
+ * The "Fingerprint protection" toggle, its warning (with "Allow site
+ * access" while access is missing) and the hint under the status.
+ */
+function renderFingerprint() {
+  const settings = state.settings;
+  const fingerprint = state.fingerprint || null;
+  const enabled = Boolean(settings.fingerprintProtection);
+  $("fingerprintProtection").checked = enabled;
+  const warning = fingerprintWarning(settings, fingerprint);
+  $("fingerprintWarning").hidden = !warning;
+  $("fingerprintWarningText").textContent = warning;
+  $("fingerprintAllow").hidden = !(enabled && fingerprint && fingerprint.access !== "all");
+
+  const hint = fingerprintHint({
+    connected: state.vpn.status === "connected",
+    enabled,
+    relay: state.vpn.relay,
+    timeZone: systemTimeZone(),
+    languages: typeof navigator !== "undefined" ? [...(navigator.languages || [])] : [],
+    zonesForCountry,
+  });
+  $("fingerprintHint").hidden = !hint;
+  $("fingerprintHint").textContent = hint;
 }
 
 /**
@@ -358,6 +416,7 @@ export function render() {
   $("mainView").hidden = !loggedIn;
   if (!loggedIn) {
     $("loginLockdown").hidden = !(state.settings && state.settings.lockdown);
+    $("loginFingerprint").hidden = !(state.settings && state.settings.fingerprintProtection);
   }
 
   if (loggedIn) {

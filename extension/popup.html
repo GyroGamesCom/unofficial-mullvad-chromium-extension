@@ -43,6 +43,10 @@
           Lockdown mode is blocking Chrome traffic.
           <button id="disableLockdown" class="link">Turn off lockdown</button>
         </p>
+        <p id="loginFingerprint" class="warn" hidden>
+          Fingerprint protection is on.
+          <button id="disableFingerprint" class="link">Turn off fingerprint protection</button>
+        </p>
         <p class="fineprint">
           The number is stored only on <span data-computer>this computer</span> (in the
           system credential store when available, otherwise in a file only your user
@@ -107,6 +111,8 @@
           <span id="credentialsLockedText">Allow access in the system keychain prompt, then retry.</span>
           <button id="credentialsRetry" class="link">Retry</button>
         </p>
+
+        <p id="fingerprintHint" class="fineprint" hidden></p>
 
         <div class="serverBox">
           <div class="serverHeader">
@@ -289,6 +295,17 @@
             are ignored. WebRTC is
             disabled in whole-browser and except modes; in only-selected mode it
             is not, unless lockdown is on.
+          </p>
+          <label class="check">
+            <input id="fingerprintProtection" type="checkbox" />
+            <span>
+              <strong>Fingerprint protection (experimental)</strong>
+              <small>Websites see English and UTC, and canvas, WebGL and audio readings change on every page load. Needs access to all sites; reload open tabs after changing it.</small>
+            </span>
+          </label>
+          <p id="fingerprintWarning" class="warn" hidden>
+            <span id="fingerprintWarningText"></span>
+            <button id="fingerprintAllow" class="link">Allow site access</button>
           </p>
         </details>
 

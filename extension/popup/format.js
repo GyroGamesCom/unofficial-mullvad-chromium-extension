@@ -258,3 +258,78 @@ export function obfuscationWarning(mode, helper) {
   if (helper.obfuscationModes.includes(mode)) return null;
   return unsupportedObfuscationMessage(mode);
 }
+
+/**
+ * The warning under "Fingerprint protection" while it is on: missing site
+ * access (the popup then offers "Allow site access") or a failed setup.
+ * `fingerprint` is state.fingerprint; "" when there is nothing to say.
+ */
+export function fingerprintWarning(settings, fingerprint) {
+  if (!settings || !settings.fingerprintProtection || !fingerprint) return "";
+  if (fingerprint.access === "none") {
+    return "Needs access to all sites. Without it, no site is protected.";
+  }
+  if (fingerprint.access === "some") {
+    return "Only sites the extension can access are protected. Allow access to all sites to protect every site.";
+  }
+  if (fingerprint.error) {
+    return "Fingerprint protection could not be set up: " + fingerprint.error;
+  }
+  return "";
+}
+
+/**
+ * Two-letter country code of the exit relay: from its location code
+ * ("se-got"), else its country code, else its host name ("se-got-wg-001").
+ * Lower case, or null.
+ */
+export function exitCountryCode(relay) {
+  if (!relay || typeof relay !== "object") return null;
+  for (const source of [relay.location, relay.country_code, relay.hostname]) {
+    const match = typeof source === "string" ? /^([a-z]{2})(?:-|$)/i.exec(source) : null;
+    if (match) return match[1].toLowerCase();
+  }
+  return null;
+}
+
+/**
+ * A hint while connected with fingerprint protection off, when websites can
+ * still tell where the browser really is: the system time zone is not one
+ * of the exit country's zones, or the language list holds more than one
+ * language. Never names the zone or the languages. All inputs are passed
+ * in: `timeZone` (canonical IANA name), `languages` (navigator.languages)
+ * and `zonesForCountry(code)` (canonical zones of a country; an empty list
+ * when unknown). "" when there is nothing to say.
+ */
+export function fingerprintHint({
+  connected = false,
+  enabled = false,
+  relay = null,
+  timeZone = null,
+  languages = [],
+  zonesForCountry = null,
+} = {}) {
+  if (!connected || enabled) return "";
+  let zone = false;
+  const country = exitCountryCode(relay);
+  if (country && timeZone && typeof zonesForCountry === "function") {
+    const zones = zonesForCountry(country);
+    zone = Array.isArray(zones) && zones.length > 0 && !zones.includes(timeZone);
+  }
+  const bases = new Set(
+    (Array.isArray(languages) ? languages : [])
+      .map((tag) => String(tag).split("-")[0].toLowerCase())
+      .filter(Boolean)
+  );
+  const language = bases.size > 1;
+  if (!zone && !language) return "";
+  const what = zone && language
+    ? "a time zone and a language list"
+    : zone
+      ? "a time zone"
+      : "a language list";
+  return (
+    `Websites can see ${what} that may not match the VPN location. ` +
+    "Fingerprint protection in Settings reports UTC and English instead."
+  );
+}

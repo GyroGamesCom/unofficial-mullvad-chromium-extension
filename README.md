@@ -43,8 +43,9 @@ What you get:
   a tunnel network interface or any system-wide VPN configuration. Each
   profile has its own tunnel, settings and split-tunneling list.
 - Kill switch, lockdown mode, multihop, a quantum-resistant tunnel,
-  anti-censorship methods, Mullvad's DNS content blockers and split tunneling
-  by domain or IP address (see [Settings](#settings)).
+  anti-censorship methods, Mullvad's DNS content blockers, split tunneling
+  by domain or IP address and an experimental fingerprint protection (see
+  [Settings](#settings)).
 - **App-device mode** (macOS and Linux) to share the Mullvad desktop app's
   device instead of using another of your account's device slots.
 
@@ -313,6 +314,45 @@ Details on the extensions page.
 this browser profile only. Turn off the browser's own secure DNS (in Brave:
 `brave://settings/security`), or it may bypass them.
 
+### Fingerprint protection
+
+**Fingerprint protection (experimental)** (off) changes some of what websites
+can read about the browser through JavaScript and request headers, so that
+they learn less about where you are and have a harder time recognising the
+browser again:
+
+- **Language**: pages see English (`en-US`, `en`), and requests send
+  `Accept-Language: en-US,en;q=0.9`.
+- **Time zone**: pages see UTC, as in Mullvad Browser.
+- **Screen and hardware**: the screen is reported as the smallest common size
+  that fits the window. The processor count is reported as a value between
+  half the real count and the real count (never more than 8) that changes on
+  every page load, and memory is capped at 8.
+- **Canvas, WebGL and audio**: readings get slight noise that changes on
+  every page load, so they cannot be used to recognise the browser again.
+  The graphics card's name is hidden.
+
+What you will notice:
+
+- Websites show times in UTC and may serve English pages.
+- Some bot checks (Cloudflare Turnstile, reCAPTCHA) may ask you to prove you
+  are human more often.
+- Open tabs keep the old values until you reload them after switching it on
+  or off.
+- Switching it on asks for access to all sites. The extension asks only then,
+  and gives the access back when you switch it off. Where access is missing
+  (refused, or granted for some sites only), nothing is changed on those
+  sites; the popup says so and offers **Allow site access**.
+- It applies to every site whenever it is on, whether or not the VPN is
+  connected, including sites that bypass the VPN in the split tunneling
+  modes. In incognito windows it applies whenever **Allow in incognito** is
+  on for the extension, whatever **Protect incognito windows** says.
+
+While connected with fingerprint protection off, the popup shows a hint when
+the computer's time zone is not one of the exit country's, or the browser
+sends more than one language: websites can see both, whatever the exit IP
+address. It does not cover everything; see [Limitations](#limitations).
+
 ### Account and devices
 
 - **Fill from Mullvad app** reads the account number from the Mullvad desktop
@@ -358,6 +398,16 @@ this browser profile only. Turn off the browser's own secure DNS (in Brave:
   macOS build. The Linux and Windows builds are built and tested in CI but
   have not been used with a real browser and real relays. Details:
   [`rust-helper/README.md`](rust-helper/README.md#what-has-and-has-not-been-verified).
+- **Fingerprint protection is partial.** It does not make the browser look
+  identical to other users the way Mullvad Browser does; it reports common
+  values and adds noise, and each page load can still look unique. It does
+  not reach Web Workers and service workers, which see the real values;
+  frames reached through `window[0]` and windows opened with `window.open()`
+  may see them too. CSS media queries still reveal the real screen size, and
+  installed fonts, the user agent and client hints are unchanged. A page can
+  average the noise out across several frames of the same site, and can
+  detect that values were altered. It applies in incognito windows whenever
+  the browser's **Allow in incognito** is on for the extension.
 - **Unsigned and unaudited.** The macOS helper is ad-hoc signed, not
   notarized; the Windows helper is not code-signed. Nobody has audited the
   code. Read it before trusting it with your account.
@@ -387,8 +437,11 @@ this browser profile only. Turn off the browser's own secure DNS (in Brave:
   pins. With **Prefer my country** and an automatic location, the helper
   also asks `am.i.mullvad.net` for your country. There is no analytics or
   telemetry.
-- The extension never sees page content. It reads the current tab's address
-  only for **This site**.
+- The extension does not read page content. It reads the current tab's
+  address only for **This site**. With **Fingerprint protection** on, its
+  page script runs inside every page and changes the values the page reads
+  (see [Fingerprint protection](#fingerprint-protection)); it collects
+  nothing from the page, stores nothing and sends nothing.
 - **Log out and revoke device** revokes the device the extension created and
   deletes the profile's credential-store entry. The uninstaller's purge option
   removes everything (see [Uninstall](#uninstall)).
@@ -568,7 +621,8 @@ hand (`gh release edit v<version> --draft=false`).
 
 ```text
 extension/          Manifest V3 extension: background/ (service worker),
-                    popup/, shared/ (code used by both)
+                    popup/, shared/ (code used by both), content/ (the
+                    fingerprint protection page script)
 rust-helper/        The helper (GPL-3.0-only)
 native/             Developer install scripts; app-device import scripts
 release/            Shipped docs and the macos/, linux/, windows/ installers
