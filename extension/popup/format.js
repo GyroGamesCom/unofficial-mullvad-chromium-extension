@@ -99,6 +99,32 @@ export function splitHint(settings) {
 }
 
 /**
+ * Time zone names that mean UTC itself, lower case. Decided by name, not by
+ * offset: a zone such as Europe/London is at UTC+0 part of the year but
+ * still names a region.
+ */
+const UTC_ZONE_NAMES = new Set([
+  "utc", "etc/utc", "gmt", "etc/gmt", "uct", "etc/uct",
+  "universal", "etc/universal", "zulu", "etc/zulu",
+  "greenwich", "etc/greenwich", "gmt0", "etc/gmt0", "etc/gmt+0", "etc/gmt-0",
+]);
+
+export function isUtcZone(zone) {
+  return typeof zone === "string" && UTC_ZONE_NAMES.has(zone.trim().toLowerCase());
+}
+
+/**
+ * The "Browser time zone" line in Settings, from the zone the browser
+ * reports (Intl resolvedOptions().timeZone; may be missing).
+ */
+export function timeZoneLine(zone) {
+  const name = typeof zone === "string" ? zone.trim() : "";
+  if (!name) return "Browser time zone: unknown";
+  if (isUtcZone(name)) return "Browser time zone: UTC";
+  return `Browser time zone: ${name} (not UTC)`;
+}
+
+/**
  * Whether `domain` currently uses the VPN under `mode`/`sites`, and which of
  * the two site buttons can change that.
  */

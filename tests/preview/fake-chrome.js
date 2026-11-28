@@ -172,6 +172,13 @@ const fakeChrome = {
   },
 };
 
+// Pin the time zone the popup reads (the "Browser time zone" line), so the
+// preview looks the same on every machine.
+const resolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+Intl.DateTimeFormat.prototype.resolvedOptions = function () {
+  return { ...resolvedOptions.call(this), timeZone: scenario.timeZone };
+};
+
 Object.defineProperty(window, "chrome", {
   value: fakeChrome,
   configurable: true,

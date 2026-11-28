@@ -117,18 +117,61 @@ jobs:
           printf '#!/bin/sh\nexit 0\n' > "$fake/bundle/native/mullvad-browser-host"
           # Never prompts, opens a browser or waits here (no terminal), but
           # say so explicitly.
-          env -i HOME="$fake/home" PATH=/usr/bin:/bin dash "$fake/bundle/install.sh" --yes --no-open --no-wait </dev/null | tee "$fake/first.txt"
+          env -i HOME="$fake/home" PATH=/usr/bin:/bin dash "$fake/bundle/install.sh" --yes --no-open --no-wait --utc-launcher </dev/null | tee "$fake/first.txt"
           grep -q '^Installed' "$fake/first.txt"
           test -f "$fake/home/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/net.mullvad.browser_vpn.json"
           test -x "$fake/home/.local/share/MullvadBrowserVPN/native/mullvad-browser-host"
           python3 -m json.tool "$fake/home/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/net.mullvad.browser_vpn.json"
-          # A second run updates in place; an unknown browser key is refused.
+          # The UTC launcher: a wrapper script and a desktop entry.
+          wrapper="$fake/home/.local/share/MullvadBrowserVPN/native/launch-utc-brave.sh"
+          desktop="$fake/home/.local/share/applications/mullvad-browser-vpn-utc-brave.desktop"
+          lock="$fake/home/.config/BraveSoftware/Brave-Browser/SingletonLock"
+          test -x "$wrapper"
+          test -f "$desktop"
+          grep -q '^Exec=".*/launch-utc-brave\.sh" %U$' "$desktop"
+          dash -n "$wrapper"
+          # A stand-in browser that prints its time zone and arguments.
+          mkdir -p "$fake/bin"
+          printf '#!/bin/sh\necho "TZ=$TZ $*"\n' > "$fake/bin/brave-browser"
+          chmod +x "$fake/bin/brave-browser"
+          run_wrapper() { env -i HOME="$fake/home" PATH="$fake/bin:/usr/bin:/bin" MULLVAD_UTC_LAUNCHER_QUIET=1 "$wrapper" "$@"; }
+          test "$(run_wrapper --new-window 'https://example.com/a b')" = "TZ=UTC --new-window https://example.com/a b"
+          # Browser already running (a live pid in SingletonLock whose
+          # executable looks like a browser): refused, the browser is not
+          # started. The stand-in is outside $fake/bin, so it is never
+          # started as the browser command.
+          mkdir -p "$fake/standin"
+          cp /usr/bin/sleep "$fake/standin/brave"
+          "$fake/standin/brave" 300 & standin=$!
+          ln -s "$(hostname)-$standin" "$lock"
+          if run_wrapper > "$fake/running.txt" 2>&1; then exit 1; fi
+          cat "$fake/running.txt"
+          if grep -q 'TZ=UTC' "$fake/running.txt"; then exit 1; fi
+          kill "$standin"
+          wait "$standin" || true
+          # A lock whose pid is alive but not a browser (reused after a
+          # reboot) does not block the start.
+          ln -sfn "$(hostname)-$$" "$lock"
+          test "$(run_wrapper)" = "TZ=UTC "
+          # A stale lock (dead pid) does not block the start.
+          sh -c 'exit 0' & dead=$!
+          wait "$dead"
+          ln -sfn "$(hostname)-$dead" "$lock"
+          test "$(run_wrapper)" = "TZ=UTC "
+          rm -f "$lock"
+          # A second run updates in place and rewrites the existing launcher
+          # without --utc-launcher; an unknown browser key is refused.
+          echo '# stale' >> "$wrapper"
           env -i HOME="$fake/home" PATH=/usr/bin:/bin dash "$fake/bundle/install.sh" --browsers brave --no-open --no-wait </dev/null | tee "$fake/second.txt"
           grep -q '^Updated' "$fake/second.txt"
+          grep -q 'UTC launcher' "$fake/second.txt"
+          test -f "$desktop"
+          if grep -q '^# stale' "$wrapper"; then exit 1; fi
           if env -i HOME="$fake/home" PATH=/usr/bin:/bin dash "$fake/bundle/install.sh" --browsers nosuchbrowser </dev/null; then exit 1; fi
           env -i HOME="$fake/home" PATH=/usr/bin:/bin dash "$fake/bundle/uninstall.sh" --purge --yes </dev/null
           test ! -e "$fake/home/.local/share/MullvadBrowserVPN"
           test ! -e "$fake/home/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts"
+          test ! -e "$desktop"
 
       - name: PowerShell parse check
         shell: pwsh

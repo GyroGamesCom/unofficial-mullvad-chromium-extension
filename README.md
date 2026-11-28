@@ -98,6 +98,7 @@ the installers behave as with all three of `--yes --no-open --no-wait`):
 | `--browsers brave,edge` | `-Browsers brave,edge` | only these browsers (keys in `--help` / `Get-Help`) |
 | `--no-open` | `-NoOpen` | no browser, file manager or clipboard |
 | `--no-wait` | `-NoWait` | do not wait for the extension |
+| `--utc-launcher` | — | also add the [UTC time zone launcher](#utc-time-zone-launcher) for each chosen browser |
 
 ### macOS
 
@@ -331,6 +332,64 @@ this browser profile only. Turn off the browser's own secure DNS (in Brave:
 - **Diagnostics** shows the helper's state; **Copy diagnostics** copies it
   for a bug report.
 
+### UTC time zone launcher
+
+Websites can read your computer's time zone, and the VPN does not change it.
+The optional UTC launcher starts the browser with the environment variable
+`TZ=UTC`, so the whole browser process reports UTC: pages, Web Workers,
+shared workers and service workers. It is a launcher and not a switch in the
+popup, because an extension cannot change what workers see.
+
+Answer `y` when the installer asks, or pass `--utc-launcher`; running the
+installer again adds or updates it. You get one launcher per chosen browser:
+
+- **macOS:** `~/Applications/<Browser> (UTC).app`, for example
+  `Brave (UTC).app`. Open it from Finder or Spotlight, or drag it to the Dock.
+- **Linux:** a `<Browser> (UTC)` entry in the application menu
+  (`~/.local/share/applications/mullvad-browser-vpn-utc-<key>.desktop`), which
+  runs `~/.local/share/MullvadBrowserVPN/native/launch-utc-<key>.sh`.
+- **Windows:** no launcher. Chromium takes the zone from ICU, and ICU's
+  Windows code reads the Windows time zone setting and never looks at `TZ`.
+
+**It only works when the browser is not already running.** A running browser
+keeps the zone it was started with, and starting it again only opens a window
+in that same process. The launcher therefore checks the browser's profile
+lock first; if the browser is running it says so and does nothing. Quit the
+browser completely (macOS: Cmd+Q; Linux: also from the system tray if it
+keeps running in the background) and open the launcher again. Whenever the
+browser is started some other way (its normal icon, a link opened from
+another program, a login item), it is back on the system's zone.
+
+To check, open **Settings** in the popup: the last line reads **Browser time
+zone: UTC**, or names the zone followed by "(not UTC)". With UTC, websites
+show dates and times in UTC as well. The uninstallers remove the launchers.
+
+What was measured, always with a throwaway profile in headless mode, reading
+the zone in a page, a Worker, a SharedWorker and a service worker:
+
+| Platform | Browser | Started with | Result |
+|---|---|---|---|
+| macOS (Apple silicon) | Brave 158 | `TZ=UTC` on the browser binary, and the installed launcher (its script, and the `.app` opened as an application) | UTC in all four |
+| macOS (Apple silicon) | Microsoft Edge 158 | `TZ=UTC` on the browser binary | UTC in all four |
+| Linux (Debian 12 in a container, aarch64) | Chromium 156 | `TZ=UTC` on the browser binary, and the installed launcher | UTC in all four |
+| Linux (Debian 12 in a container, aarch64) | Brave 158 | `TZ=UTC` on the browser binary | UTC in all four |
+| Linux (Debian 12 in a container, x86_64) | Google Chrome 158, Microsoft Edge 158 | `TZ=UTC` on the browser binary | UTC in all four |
+
+The same runs without `TZ` reported the system's zone in all four. The
+limitation was measured too: on Linux, Chromium started normally and then
+started again with `TZ=UTC` kept the system's zone; and both installed
+launchers (Brave on macOS, Chromium on Linux) refused to start while that
+browser was running, and started again over the lock a killed browser left
+behind.
+
+Not measured: Chrome, Chromium, Vivaldi, Opera and Arc on macOS; Vivaldi and
+Opera on Linux (the Vivaldi run did not finish in headless mode); any browser
+with a visible window, or on a Linux desktop outside a container; macOS
+versions other than the current one; Windows. The launchers are offered for
+every browser the installer supports on macOS and Linux, since they share
+Chromium's time zone code; use the popup line to see what your browser
+reports.
+
 ---
 
 ## Limitations
@@ -472,7 +531,7 @@ Turn off the browser's secure DNS (see
 Run the uninstaller from the unpacked release folder. It shows where the
 helper is registered and asks for confirmation (`--yes` / `/yes` skips it):
 
-| | Remove the helper, the installed extension and the registrations | Also remove account state, keys and credential-store entries |
+| | Remove the helper, the installed extension, the registrations and the UTC launchers | Also remove account state, keys and credential-store entries |
 |---|---|---|
 | macOS | `bash uninstall.command` | `bash uninstall.command --purge` |
 | Linux | `sh uninstall.sh` | `sh uninstall.sh --purge` |

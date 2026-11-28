@@ -61,6 +61,16 @@ describe("scenario data", () => {
     }
   });
 
+  test("the popup's time zone is pinned, not the machine's", () => {
+    for (const [name, data] of Object.entries(SCENARIOS)) {
+      const zone = "timeZone" in data ? data.timeZone : BASE.timeZone;
+      assert.ok(typeof zone === "string" && zone, `${name}: timeZone`);
+    }
+    const fake = fs.readFileSync(path.join(HERE, "fake-chrome.js"), "utf8");
+    assert.match(fake, /Intl\.DateTimeFormat\.prototype\.resolvedOptions = /);
+    assert.match(fake, /timeZone: scenario\.timeZone/);
+  });
+
   for (const [name, data] of Object.entries(ALL)) {
     test(`${name}: no real relay hostnames`, () => {
       for (const [where, text] of strings(data)) {

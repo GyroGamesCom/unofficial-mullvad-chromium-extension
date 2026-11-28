@@ -16,10 +16,12 @@ import {
   dnsBlockingLabel,
   ipVersionLine,
   ipv6Note,
+  isUtcZone,
   profileLabel,
   relayDetail,
   siteScope,
   splitHint,
+  timeZoneLine,
 } from "../../extension/popup/format.js";
 
 const RESULT = {
@@ -187,6 +189,31 @@ describe("popup format", () => {
     assert.match(splitHint({ splitMode: "exclude", sites: ["example.com"] }), /bypass Mullvad/);
     assert.match(splitHint({ splitMode: "sites", sites: [] }), /currently goes direct/);
     assert.match(splitHint({ splitMode: "sites", sites: ["example.com"] }), /Only these domains/);
+  });
+
+  test("timeZoneLine: UTC and its aliases, by name", () => {
+    assert.equal(timeZoneLine("UTC"), "Browser time zone: UTC");
+    for (const zone of ["Etc/UTC", "etc/utc", "GMT", "Etc/GMT", "UCT", "Etc/UCT", "Universal", "ETC/UNIVERSAL",
+      "Zulu", "Etc/Zulu", "Greenwich", "Etc/Greenwich", "GMT0", "Etc/GMT0", "Etc/GMT+0", "Etc/GMT-0", "utc"]) {
+      assert.equal(isUtcZone(zone), true, zone);
+      assert.equal(timeZoneLine(zone), "Browser time zone: UTC", zone);
+    }
+  });
+
+  test("timeZoneLine: other zones, zero offset or not, are not UTC", () => {
+    assert.equal(timeZoneLine("Asia/Kolkata"), "Browser time zone: Asia/Kolkata (not UTC)");
+    assert.equal(timeZoneLine("America/New_York"), "Browser time zone: America/New_York (not UTC)");
+    for (const zone of ["Africa/Abidjan", "Europe/London", "Etc/GMT+1", "Atlantic/Reykjavik"]) {
+      assert.equal(isUtcZone(zone), false, zone);
+      assert.equal(timeZoneLine(zone), `Browser time zone: ${zone} (not UTC)`);
+    }
+  });
+
+  test("timeZoneLine: missing or junk input is unknown", () => {
+    for (const zone of [undefined, null, "", "   ", 0, {}, ["UTC"]]) {
+      assert.equal(timeZoneLine(zone), "Browser time zone: unknown");
+      assert.equal(isUtcZone(zone), false);
+    }
   });
 
   test("siteScope", () => {
