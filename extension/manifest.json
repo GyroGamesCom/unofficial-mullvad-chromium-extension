@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Unofficial Mullvad Browser VPN",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Route only this browser through Mullvad WireGuard, using your own Mullvad account.",
   "minimum_chrome_version": "116",
   "incognito": "spanning",
@@ -18,7 +18,8 @@
     "tabs"
   ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
   "action": {
     "default_title": "Unofficial Mullvad Browser VPN",

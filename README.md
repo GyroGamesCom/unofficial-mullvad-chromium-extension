@@ -1,551 +1,619 @@
 # Unofficial Mullvad Chromium Extension
 
-A browser-only Mullvad VPN for Brave and other Chromium browsers on macOS.
+A Mullvad VPN for one browser profile in Brave and other Chromium browsers on
+macOS, Linux and Windows. The profile goes through Mullvad WireGuard; every
+other application on the computer keeps using the normal connection.
 
-It sends **one browser profile** through Mullvad WireGuard and leaves the rest of
-your Mac direct. Safari, Finder, Terminal and other applications are not routed
-through the tunnel.
-
-> **This is not an official Mullvad product.** It is an independent, unsigned,
-> unaudited personal project. It is not affiliated with, endorsed by, or
+> **This is not an official Mullvad product.** It is an independent,
+> unsigned and unaudited project. It is not affiliated with, endorsed by or
 > supported by Mullvad VPN AB. Use it at your own risk.
 
-**Version:** extension `0.15.0`, native helper `0.8.0-rs`  
-**Platform:** macOS 12+ on Apple Silicon and Intel  
-**Distribution:** unsigned ZIP from GitHub Releases, loaded as an unpacked
-extension. There is no Chrome Web Store listing.
+You need your own Mullvad account. The project is distributed only as
+unsigned archives on
+[GitHub Releases](https://github.com/GyroGamesCom/unofficial-mullvad-chromium-extension/releases/latest),
+loaded as an unpacked extension; there is no Chrome Web Store listing.
 
----
-
-## About
-
-Most VPN apps route the whole computer. This project does the opposite: it gives
-one Chromium profile its own WireGuard tunnel.
-
-That is useful when you want a separate browser identity, a browser that always
-uses a Mullvad exit IP, or a work/personal browser profile that is isolated from
-the rest of the machine. Other apps keep using your normal connection.
-
-A browser extension cannot open raw UDP sockets or run WireGuard by itself. This
-project therefore has two parts:
-
-1. **The extension** — the popup, settings, proxy/PAC rules, split tunneling and
-   browser integration.
-2. **A native macOS helper** — a small Rust program that runs userspace
-   WireGuard, exposes a local SOCKS5 proxy and talks to the Mullvad API.
-
-You install the helper once, then load the extension unpacked in Brave.
-
----
-
-## Screenshots
-
-![Brave with the extension connected](docs/screenshots/browser.png)
-
-*Brave with the extension connected. The exit IP in this screenshot is a documentation address, not a real one.*
+<img src="docs/screenshots/popup-connected.png" alt="Extension popup, connected" width="360">
 
 <details>
-<summary><strong>See the full popup and settings</strong></summary>
+<summary><strong>The popup with its settings open</strong></summary>
 
-<img src="docs/screenshots/popup.png" alt="Full extension popup and settings" width="360">
+<img src="docs/screenshots/popup-settings.png" alt="Extension popup with the settings open" width="360">
 
 </details>
 
-The screenshots use example values. They do not show a real account number, device name, private key or browsing history.
+The screenshots show the real popup with fictional example data.
 
 ---
 
-## What it can do
+## Is this for you?
 
-### Browser-only VPN
+A browser extension cannot run WireGuard by itself, so the project has two
+parts that are installed together:
 
-- Routes the whole browser profile through Mullvad WireGuard.
-- Other Mac applications stay on the normal connection.
-- No root, no `utun` interface and no system-wide VPN configuration.
-- Uses a local SOCKS5 proxy on `127.0.0.1`.
+- **the extension**: the popup, the settings, the browser's proxy rules and
+  split tunneling;
+- **the helper**: a small native program that runs WireGuard in user space,
+  offers the browser a local SOCKS5 proxy on `127.0.0.1` and talks to the
+  Mullvad API.
 
-### Mullvad account and device handling
+What you get:
 
-- Log in with your own Mullvad account number.
-- Fill the account number from the Mullvad desktop app.
-- Create and revoke devices from the extension.
-- Use **app-device mode**: share the Mullvad desktop app's device key without
-  consuming another device slot. The app must stay logged in and disconnected,
-  and only one browser profile can use the key at a time.
-- Normal account mode creates a separate device per browser profile, subject to
-  Mullvad's 5-device account limit.
+- One browser profile behind a Mullvad exit IP, without administrator rights,
+  a tunnel network interface or any system-wide VPN configuration. Each
+  profile has its own tunnel, settings and split-tunneling list.
+- Kill switch, lockdown mode, multihop, a quantum-resistant tunnel,
+  anti-censorship methods, Mullvad's DNS content blockers and split tunneling
+  by domain or IP address (see [Settings](#settings)).
+- **App-device mode** (macOS and Linux) to share the Mullvad desktop app's
+  device instead of using another of your account's device slots.
 
-### Server selection
+What it is not: a system-wide VPN (other browsers and applications are not
+protected), or a hardened, audited product (see
+[Limitations](#limitations)).
 
-- Choose a country and city.
-- **Automatic** picks a nearby relay, optionally preferring your own country.
-- Shows relay name, latency and connection state.
-- Changing server, multihop, PSK or obfuscation settings reconnects automatically
-  without turning the VPN off and on again.
+## Requirements
 
-### Connection safety
-
-- **Kill switch** — blocks browser traffic if the tunnel drops or errors.
-- **Lockdown mode** — blocks all browser traffic whenever the VPN is not
-  connected, including LAN access.
-- **Auto-reconnect** after a drop or browser restart, with backoff.
-- **Connect on browser start** is optional.
-- Restores your previous proxy settings when the VPN is turned off.
-
-### Multihop, post-quantum PSK and obfuscation
-
-- **Multihop** — entry relay plus exit relay, each with its own WireGuard session.
-- **Quantum-resistant tunnel** — each hop negotiates a post-quantum pre-shared
-  key through Mullvad's config service.
-- **Anti-censorship** — `Automatic` tries direct WireGuard first, then falls back
-  to a Shadowsocks bridge. You can force `Off` or `Shadowsocks`.
-- Shadowsocks works for both single-hop and multihop connections.
-
-### DNS content blockers
-
-Optional Mullvad DNS filtering categories:
-
-- Ads
-- Trackers
-- Malware
-- Adult content
-- Gambling
-- Social media
-
-DNS requests made through the tunnel use Mullvad's filtered DNS resolver. This
-only affects the browser; other apps use their own DNS.
-
-> Brave Secure DNS must be turned off at `brave://settings/security`, otherwise
-> Brave may use its own DNS-over-HTTPS and bypass Mullvad's filtering.
-
-### Split tunneling
-
-Three proxy scopes:
-
-- **Whole browser** — everything through the VPN.
-- **Only selected sites** — only the list goes through the VPN.
-- **All sites except selected** — the list bypasses the VPN.
-
-Rules support:
-
-- Domains and subdomains: `example.com`
-- Leading wildcard: `*.example.com`
-- General wildcard: `ads*.example.net`
-- Exact IPv4: `192.168.1.10`
-- IPv4 CIDR: `192.168.1.0/24`
-- Comments: lines starting with `#`
-- Text import and export
-
-LAN bypass is on by default and covers localhost, `*.local`, private IPv4 ranges
-and link-local addresses. Lockdown mode overrides LAN bypass and blocks
-everything.
-
-### Incognito
-
-- Optionally applies the proxy, split rules and WebRTC privacy policy to
-  incognito windows.
-- Saves and restores your previous incognito proxy setting.
-- Requires **Allow in incognito** in `brave://extensions` → Details.
-
-### Multiple Brave profiles
-
-- Each browser profile has its own state, local port, split list and tunnel.
-- In normal account mode, profiles can run independently and create their own
-  devices.
-- In app-device mode, a cross-profile lock prevents two profiles from using the
-  same shared key simultaneously.
-
-### Current-site controls
-
-- Shows the current site's domain and whether it is inside or outside the VPN.
-- One context action: **Route via VPN** or **Keep outside VPN**.
-- Same action available from the right-click context menu.
-
----
-
-## What it does not do
-
-- **It is not a system-wide VPN.** Only the browser profile is routed.
-- **It does not work without the native helper.** The extension is only the UI.
-- **macOS only.** There is no Windows or Linux helper in this release.
-- **IPv6 is not supported.** The userspace network stack is IPv4-only. The
-  Device IP version setting is effectively Automatic/IPv4.
-- **Only Shadowsocks obfuscation is implemented.** QUIC, LWO and UDP-over-TCP
-  (`udp2tcp`) are not available.
-- **No QUIC through the proxy.** Chrome uses TCP for proxied connections.
-- **SOCKS5 is TCP-only.** UDP ASSOCIATE is not implemented.
-- **Split rules are hostname/IP based.** HTTPS paths and query strings are not
-  visible to the browser's proxy layer.
-- **WebRTC is not fully blocked in every mode.** Whole-browser and
-  except-selected modes use `disable_non_proxied_udp`. In only-selected mode,
-  non-proxied pages can still use WebRTC, so they may reveal the real IP.
-- **App-device mode is exclusive.** One browser profile at a time, and the
-  Mullvad desktop app must not be connected at the same time.
-- **The local SOCKS5 proxy has no authentication.** It listens on loopback only,
-  but any local process can use it while the tunnel is up.
-- **The release is unsigned.** It is ad-hoc signed, not notarized by Apple, so
-  macOS may show a Gatekeeper warning.
-- **It is not audited.** Treat it as a personal prototype, not a hardened
-  commercial VPN client.
+- macOS 12 or newer (Apple Silicon or Intel), Linux on x86_64 or aarch64
+  with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later), or
+  Windows 10 or 11 on x86_64 (an arm64 build is attached when it builds).
+- Brave, Chrome, Chromium, Edge, Vivaldi or Opera; Arc on macOS. On Linux the
+  browser must not be a Flatpak or Snap package: their sandbox cannot start
+  the helper. Use the vendor's `.deb`/`.rpm` package or tarball.
+- An active Mullvad account.
+- Optional, for app-device mode: the Mullvad desktop app (macOS and Linux).
 
 ---
 
 ## Install
 
-### 1. Download
+Download the asset for your platform from the
+[latest release](https://github.com/GyroGamesCom/unofficial-mullvad-chromium-extension/releases/latest):
 
-Download the latest release ZIP:
+| Platform | Asset | Installer |
+|---|---|---|
+| macOS | `MullvadBrowserVPN-<version>-macos.zip` | `install.command` |
+| Linux | `MullvadBrowserVPN-<version>-linux-<arch>.tar.gz` (`x86_64`, `aarch64`) | `install.sh` |
+| Windows | `MullvadBrowserVPN-<version>-windows-<arch>.zip` (`x86_64`, `arm64`) | `install.cmd` |
 
-<https://github.com/GyroGamesCom/unofficial-mullvad-chromium-extension/releases/latest>
+Each asset has a `.sha256` file next to it, and `SHA256SUMS` in the release
+covers all of them. Every installer works per user: do **not** use `sudo` or
+an administrator prompt.
 
-Unzip it somewhere you can find again, for example `~/Downloads`.
+Every installer lists the supported browsers it finds (on Linux it also
+names Flatpak and Snap builds it cannot use) and asks which to set up;
+Enter means all. It installs the helper and the extension, registers the
+helper with those browsers, copies the extension folder's path to the
+clipboard, shows the folder in the file manager, opens the browser and
+prints the remaining clicks for [loading the extension](#load-the-extension-and-connect).
+Then it waits until the extension has started the helper and says so.
+Running it again updates an existing install and keeps your login.
 
-You should see:
+Options, for scripts and assistants (without a terminal on standard input
+the installers behave as with all three of `--yes --no-open --no-wait`):
 
-```text
-install.command
-uninstall.command
-extension/
-native/mullvad-browser-host
-README.txt
-```
+| macOS, Linux | Windows | |
+|---|---|---|
+| `--yes` | `-Yes` | no questions; every browser found |
+| `--browsers brave,edge` | `-Browsers brave,edge` | only these browsers (keys in `--help` / `Get-Help`) |
+| `--no-open` | `-NoOpen` | no browser, file manager or clipboard |
+| `--no-wait` | `-NoWait` | do not wait for the extension |
 
-### 2. Run the installer
+### macOS
 
-Either right-click `install.command` and choose **Open**, or open Terminal and
-run:
+1. Unzip the release somewhere you can find again, for example Downloads.
+2. Right-click `install.command` and choose **Open**, or run
+   `bash /path/to/MullvadBrowserVPN-<version>-macos/install.command`.
 
-```bash
-bash "$HOME/Downloads/MullvadBrowserVPN-0.15.0-macos/install.command"
-```
+The installer copies the helper and the extension to
+`~/Library/Application Support/MullvadBrowserVPN/`, removes the download
+quarantine flag and signs the helper ad hoc. It opens the extensions page
+through the browser's AppleScript support, so macOS may ask once whether
+Terminal may control the browser (Opera: it opens the browser only). The
+folder to load is `~/Library/Application Support/MullvadBrowserVPN/extension`.
 
-The installer:
-
-- copies the helper and extension into
-  `~/Library/Application Support/MullvadBrowserVPN/`,
-- registers the native messaging host for installed Chromium browsers,
-- removes the quarantine flag and applies an ad-hoc signature,
-- prints the exact extension folder to load.
-
-Do **not** use `sudo`. The install is per user.
-
-### 3. Load the extension in Brave
-
-1. Open `brave://extensions`.
-2. Turn on **Developer mode**.
-3. Click **Load unpacked**.
-4. Select:
-
-```text
-~/Library/Application Support/MullvadBrowserVPN/extension
-```
-
-5. Quit Brave completely and open it again.
-
-### 4. Connect
-
-1. Click the extension icon.
-2. Log in with your own Mullvad account number.
-3. Choose a country/city, or leave **Automatic** selected.
-4. Click **Turn on VPN**.
-5. Check your IP at <https://am.i.mullvad.net/>. It should show a Mullvad exit
-   address.
-
-### 5. Optional settings
-
-- **DNS blockers:** turn off Brave Secure DNS at `brave://settings/security`.
-- **Incognito:** `brave://extensions` → Details → **Allow in incognito**.
-- **App-device mode:** keep the Mullvad desktop app logged in and disconnected.
-- **Split tunneling:** choose a proxy scope in the extension settings.
-
-### If macOS blocks the installer or helper
-
-The release is not notarized. If macOS refuses to open it:
-
-1. Open **System Settings → Privacy & Security** and click **Open Anyway** for
-   the installer, or
-2. Remove the quarantine flag in Terminal:
+The build is not notarized. If macOS refuses to open the installer, open
+**System Settings → Privacy & Security** and click **Open Anyway**. If the
+browser later cannot start the helper, remove the quarantine flag and run the
+installer again:
 
 ```bash
-xattr -dr com.apple.quarantine "$HOME/Downloads/MullvadBrowserVPN-0.15.0-macos"
-bash "$HOME/Downloads/MullvadBrowserVPN-0.15.0-macos/install.command"
+xattr -dr com.apple.quarantine /path/to/MullvadBrowserVPN-<version>-macos
+bash /path/to/MullvadBrowserVPN-<version>-macos/install.command
 ```
 
-Then fully quit and reopen Brave.
+### Linux
 
----
+```bash
+tar -xzf MullvadBrowserVPN-<version>-linux-<arch>.tar.gz
+sh MullvadBrowserVPN-<version>-linux-<arch>/install.sh
+```
 
-## Let an AI agent install it
+The installer copies the helper and the extension to
+`~/.local/share/MullvadBrowserVPN/` (`$XDG_DATA_HOME` if set), checks that the
+helper runs on this machine and registers it with the chosen browsers under
+`~/.config/`. It copies the folder path with `wl-copy`, `xclip` or `xsel` when
+one is installed. The folder to load is
+`~/.local/share/MullvadBrowserVPN/extension`.
 
-If you use a terminal-capable coding agent, you can let it do the download,
-checksum verification and helper installation. The browser's **Load unpacked**
-step may still require your click, unless the agent has browser automation.
+### Windows
 
-Paste this into your agent:
+1. Extract the ZIP (right-click → **Extract All**).
+2. Double-click `install.cmd`.
+
+`install.cmd` runs `install.ps1` with `-ExecutionPolicy Bypass` for that one
+PowerShell process, so an unsigned script can run without changing the
+machine's execution policy. Where Group Policy forbids scripts altogether, the
+installer cannot run.
+
+The installer copies the helper and the extension to
+`%LOCALAPPDATA%\MullvadBrowserVPN\` and registers the helper under
+`HKEY_CURRENT_USER` for the chosen browsers. The folder to load is
+`%LOCALAPPDATA%\MullvadBrowserVPN\extension`. The helper is not
+code-signed, so SmartScreen or antivirus software may warn about it.
+
+### Load the extension and connect
+
+Browsers only load an extension from outside their store through
+**Load unpacked**, which no installer can click for you. Chromium also
+refuses to open its internal pages from the command line, so on Linux and
+Windows the installer opens the browser and you type the address.
+
+1. Open the browser's extensions page (`brave://extensions`,
+   `chrome://extensions`, `edge://extensions`, `vivaldi://extensions` or
+   `opera://extensions`).
+2. Turn on **Developer mode**, click **Load unpacked** and paste the folder
+   the installer copied: **Cmd+Shift+G**, **Cmd+V** on macOS; **Ctrl+L**,
+   **Ctrl+V** on Linux; **Alt+D**, **Ctrl+V** on Windows. Select it.
+3. Pin the extension from the puzzle-piece menu and click its icon once.
+   The installer reports success when the extension has started the
+   helper. If it does not, quit the browser completely (on Windows also
+   from the system tray), open it again and click the icon.
+4. Log in with your Mullvad account number, choose a country and city or
+   leave **Automatic**, and click **Turn on VPN**.
+5. Check <https://am.i.mullvad.net/>: it should show a Mullvad exit address.
+
+After an update, click the reload button on the extension's card instead.
+
+### Install with an assistant
+
+[`release/AI-INSTALL.md`](release/AI-INSTALL.md) is a step-by-step guide
+written so that an AI assistant or agent with terminal access can follow it:
+download, checksum verification and the helper installation. **Load
+unpacked** usually still needs your click. You can give it these
+instructions:
 
 ```text
-Install the unsigned macOS release of the Unofficial Mullvad Chromium Extension
-on this Mac.
-
-Read and follow:
+Install the unsigned release of the Unofficial Mullvad Chromium Extension on
+this computer by following:
 https://raw.githubusercontent.com/GyroGamesCom/unofficial-mullvad-chromium-extension/main/release/AI-INSTALL.md
 
-Rules:
-- Do not ask for, read, print or transmit my Mullvad account number.
-- Do not read or copy device.json, app-device.json, state.json or any private key.
-- Do not connect the Mullvad desktop app.
-- Do not modify Brave profile files directly.
-- Verify the release SHA-256 before running the installer.
-- Run the installer without sudo.
-- If you cannot click through brave://extensions, stop and tell me the exact
-  path to select under "Load unpacked".
-- Report what you changed, what passed, and what I still need to do manually.
+Do not ask for, read, print or transmit my Mullvad account number. Do not read
+or copy device.json, app-device.json, state.json or any private key. Verify
+the SHA-256 checksum before running the installer, and run it without sudo or
+administrator rights. If you cannot use the browser's extensions page, tell
+me the exact folder to select under "Load unpacked". Report what you changed
+and what I still need to do.
 ```
-
-The full agent checklist is in [`release/AI-INSTALL.md`](release/AI-INSTALL.md).
 
 ---
 
-## How it works
+## Settings
 
-```text
-Brave / Chromium profile
-   |
-   |  chrome.proxy = SOCKS5 127.0.0.1:<port>
-   |  or PAC: FindProxyForURL(host) -> SOCKS5 / DIRECT
-   v
-Native Rust helper
-   |
-   |  userspace WireGuard (gotatun + smoltcp)
-   |  local SOCKS5, DNS over TCP
-   v
-Mullvad relay (single-hop or entry -> exit)
-   |
-   v
-Internet
-```
+All settings are in the popup. Changes that affect the tunnel (server,
+multihop, anti-censorship, quantum-resistant tunnel, device IP version, DNS
+content blockers) reconnect automatically.
 
-The helper:
+### Connection safety
 
-- logs in to the Mullvad API,
-- creates or imports a WireGuard device,
-- downloads the relay list,
-- negotiates a post-quantum PSK when enabled,
-- runs a userspace TCP/IP stack and a local SOCKS5 server,
-- sends DNS through Mullvad's resolver inside the tunnel.
+- **Kill switch** (on by default): if the tunnel drops or fails, browser
+  traffic is blocked until you reconnect (**Retry VPN**) or click **Unblock
+  traffic**. This also holds after a browser restart or update while you were
+  connected.
+- **Lockdown mode** (off): browser traffic is blocked whenever the VPN is not
+  connected, local network included.
+- **Auto-reconnect** (on): retries after a drop or a browser restart, with
+  increasing delays.
+- **Connect on browser start** (on).
+- **Notifications** (on): a system notification on connect, reconnect and
+  errors.
 
-The extension never sees page content. It uses `tabs` only to read the current
-tab's URL for the "this site" action.
+When the VPN is turned off, the browser's previous proxy settings come back,
+including a local SOCKS proxy of your own such as an SSH tunnel.
 
-A Python + `wireproxy` fallback exists in the repository for development. It
-does not support multihop, PSK, obfuscation, DNS blockers or the newer split and
-incognito features. The release uses the Rust helper.
+### Server
+
+- **Country** and **City**, or **Automatic** (a nearby relay).
+- **Prefer my country** (on): **Automatic** picks a relay in your own country
+  when there is one.
+- **Multihop** (off): traffic enters through one relay (**Entry country**,
+  **Entry city**) and leaves through another (**Country**, **City**).
+- **Quantum-resistant tunnel** (on): each hop negotiates a post-quantum
+  pre-shared key with the relay.
+
+### Anti-censorship
+
+How the browser reaches the first relay on networks that block or slow down
+VPN traffic:
+
+- **Automatic** (default): plain WireGuard first. If that is blocked, every
+  method the relay offers is tried at once on another relay and the first that
+  works is kept, as in the Mullvad app. This can take up to a minute; the
+  popup shows the progress and **Cancel** stops it.
+- **Off (plain WireGuard)**: fastest on open networks.
+- **Shadowsocks**: WireGuard inside Shadowsocks, served by the relay; for
+  networks that recognise and block WireGuard.
+- **UDP-over-TCP**: WireGuard over TCP port 80, 443 or 5001; for networks that
+  block UDP. Slower on lossy connections.
+- **QUIC**: looks like HTTP/3 web traffic on UDP port 443; for networks that
+  allow little more than web browsing.
+- **LWO (lightweight)**: scrambles WireGuard's headers with almost no
+  overhead; for simple WireGuard detection. Not every location offers it.
+
+The status line names the method in use (`· SS`, `· TCP`, `· QUIC`, `· LWO`)
+and says when **Automatic** had to leave plain WireGuard. If no relay in the
+chosen location offers a method, the error says so and auto-reconnect stops;
+choose another location or method. The kill switch and lockdown stay in force
+while an attempt runs and after it is cancelled.
+
+### Device IP version
+
+**Automatic**, **IPv4** or **IPv6** chooses only how this computer reaches the
+relay. **Automatic** uses IPv4 unless only IPv6 can reach it; **IPv6** fails
+with a clear error on a network without IPv6. Sites are reached over IPv6
+inside the tunnel whenever your Mullvad device has an IPv6 tunnel address,
+whatever this is set to. The **IP versions** row in the account box shows
+what the current tunnel uses.
+
+### Split tunneling
+
+**Proxy scope**:
+
+- **Whole browser**: everything goes through the VPN.
+- **Only selected domains**: only the listed rules go through the VPN.
+- **Whole browser except selected domains**: the listed rules bypass the VPN.
+
+One rule per line; lines starting with `#` are comments. **Export** and
+**Import** read and write the list as text.
+
+| Rule | Example |
+|---|---|
+| Domain, subdomains included | `example.com` |
+| Wildcards | `*.example.com`, `ads*.example.net` |
+| IPv4 address or range | `192.168.1.10`, `192.168.1.0/24` |
+| IPv6 address or range | `2001:db8::1` (or `[2001:db8::1]`), `2001:db8::/32` |
+
+Rules match host names and IP addresses only, never paths. An IP rule
+matches pages opened by that address, not host names that resolve to it. An
+IPv4-mapped IPv6 address (`::ffff:192.0.2.1`) counts as the IPv4 address.
+Invalid rules are not dropped silently: saving or importing is refused and the
+error names them, for example `192.0.2.0/33`, `fe80::1%en0` or a name without
+a domain such as `localhost`.
+
+**Bypass local network** (on) sends `localhost`, `*.local`, single-label
+names, private and link-local IPv4 ranges and IPv6 loopback, link-local and
+unique local addresses directly. Lockdown mode overrides it.
+
+**This site** in the popup shows whether the current site uses the VPN and
+offers **Route via VPN** or **Keep outside VPN**, as does the page's
+right-click menu. Only a rule for exactly this host is added or removed; if a
+broader rule covers the site, the popup names it so you can edit it yourself. In whole-browser mode,
+**Keep outside VPN** switches the scope to "except selected" — unless a list
+left over from another mode would then also bypass the VPN; in that case
+review the list and change the scope yourself.
+
+**Protect incognito windows** (off) applies the VPN and split tunneling to
+incognito windows. It also needs **Allow in incognito** in the extension's
+Details on the extensions page.
+
+### DNS content blockers
+
+**Ads**, **Trackers**, **Malware**, **Gambling**, **Adult content** and
+**Social media** use Mullvad's filtering DNS resolvers inside the tunnel, for
+this browser profile only. Turn off the browser's own secure DNS (in Brave:
+`brave://settings/security`), or it may bypass them.
+
+### Account and devices
+
+- **Fill from Mullvad app** reads the account number from the Mullvad desktop
+  app's command-line tool.
+- Logging in creates a new WireGuard device on your account. **Devices**
+  lists your devices and can revoke them; **Log out and revoke device**
+  removes this profile's device and keys.
+- **Use Mullvad desktop app device (experimental)** (app-device mode, macOS
+  and Linux): shares the desktop app's device key, so no extra device slot is
+  used. Reading the key needs your administrator password (macOS) or polkit
+  approval (Linux). Keep the app logged in and **disconnected**; only one
+  browser profile can use the key at a time. Not available on Windows, where
+  the Mullvad service keeps its device file locked.
+- **Keys stored in** shows where the helper keeps your secrets (see
+  [Privacy and security](#privacy-and-security)).
+- **Diagnostics** shows the helper's state; **Copy diagnostics** copies it
+  for a bug report.
+
+---
+
+## Limitations
+
+- **WebRTC can leak in "Only selected domains" mode.** Whole-browser and
+  except-selected modes (and lockdown) set Chromium's
+  `disable_non_proxied_udp` WebRTC policy, which hides your real IPv4 and IPv6
+  addresses. With **Only selected domains** and lockdown off, the browser's
+  default policy applies and any page, including one routed through the VPN,
+  can learn your real public address over WebRTC.
+- **TCP only.** The local SOCKS5 proxy does not relay UDP, so the browser
+  uses TCP for everything it proxies (no HTTP/3).
+- **Same-user programs can use the proxy.** The SOCKS5 proxy listens on
+  loopback only and refuses other operating-system users' programs, but any
+  program running as your user can use it while the tunnel is up.
+- **IPv6 needs a device with an IPv6 tunnel address.** Some older devices and
+  app-device imports have none; they stay IPv4-only and IPv6-only sites do not
+  load. Log out and in again to create a new device.
+- **Little of it is tested against real relays.** The helper's tunnel and
+  every anti-censorship method have offline (loopback) tests, but the
+  anti-censorship methods, IPv6 and the current tunnel code have not been
+  checked against real Mullvad relays; earlier hand checks covered an older
+  macOS build. The Linux and Windows builds are built and tested in CI but
+  have not been used with a real browser and real relays. Details:
+  [`rust-helper/README.md`](rust-helper/README.md#what-has-and-has-not-been-verified).
+- **Unsigned and unaudited.** The macOS helper is ad-hoc signed, not
+  notarized; the Windows helper is not code-signed. Nobody has audited the
+  code. Read it before trusting it with your account.
 
 ---
 
 ## Privacy and security
 
-- The Mullvad account number, access token, WireGuard private key and generated
-  configuration are stored in:
-
-```text
-~/Library/Application Support/MullvadBrowserVPN/
-```
-
-- Files are created with `0600` permissions where applicable.
-- The account number is sent only to `api.mullvad.net`, the same endpoint used
-  by Mullvad's own clients.
-- In app-device mode, a copy of the desktop app's private key is stored in
-  `app-device.json` with `0600` permissions. The account number is not copied.
-- `Log out` revokes the device created by the extension when possible.
-- `uninstall.command --purge` removes local state, keys and logs.
-- The local SOCKS5 proxy is unauthenticated and loopback-only.
-- The project does not include analytics or telemetry.
-- The release is unsigned and unaudited. Read the source before trusting it with
-  an account.
-
-Logs:
-
-```text
-~/Library/Logs/MullvadBrowserVPN/host.log
-```
+- **Secrets** — the account number, access token and WireGuard private keys
+  (including the copy of the desktop app's key in app-device mode) — are kept
+  in the system credential store, one entry per browser profile under the
+  name `MullvadBrowserVPN`: the macOS Keychain, the Windows Credential
+  Manager (local to this computer, never roaming) or the Secret Service
+  keyring on Linux (GNOME Keyring, KWallet, KeePassXC and others).
+- If the credential store cannot be used (access denied, locked, no answer,
+  or no Secret Service, as on headless Linux systems), the secrets stay in
+  protected files instead and **Keys stored in** shows
+  **protected file (fallback)** with the reason.
+- **Other state** (settings, relay cache, device name, ports) is kept in a
+  per-user folder that only you (and administrators) can read:
+  `~/Library/Application Support/MullvadBrowserVPN/`,
+  `~/.local/share/MullvadBrowserVPN/` or
+  `%LOCALAPPDATA%\MullvadBrowserVPN\`. The extension's own storage holds the
+  settings and a masked account number only.
+- **Network:** the account number is sent only to `api.mullvad.net`, which the
+  helper reaches over HTTPS pinned to the root certificate Mullvad's own app
+  pins. With **Prefer my country** and an automatic location, the helper
+  also asks `am.i.mullvad.net` for your country. There is no analytics or
+  telemetry.
+- The extension never sees page content. It reads the current tab's address
+  only for **This site**.
+- **Log out and revoke device** revokes the device the extension created and
+  deletes the profile's credential-store entry. The uninstaller's purge option
+  removes everything (see [Uninstall](#uninstall)).
+- The helper logs to standard error, which the browser receives; no log file
+  is written. Start the browser from a terminal (macOS, Linux) or with
+  `--enable-logging --v=1` (Windows) to see it.
 
 ---
 
 ## Troubleshooting
 
-### `Native helper disconnected` or `Specified native messaging host not found`
+### "Native helper disconnected" or "Specified native messaging host not found"
 
-- Re-run `install.command`.
-- Fully quit and reopen Brave.
-- Check that this file exists:
+- Run the installer again, then quit the browser completely and reopen it.
+- Check that the helper runs: `mullvad-browser-host --version` in the
+  `native` folder of the install location.
+- Check that the registration exists, for Brave for example:
 
-```text
-~/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts/net.mullvad.browser_vpn.json
-```
+  ```text
+  macOS:   ~/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts/net.mullvad.browser_vpn.json
+  Linux:   ~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/net.mullvad.browser_vpn.json
+  Windows: HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\net.mullvad.browser_vpn
+  ```
 
-- Check `~/Library/Logs/MullvadBrowserVPN/host.log`.
+- macOS: remove the quarantine flag and reinstall (see [macOS](#macos)).
+- Linux: a Flatpak or Snap browser cannot start the helper. The installer
+  also refuses a helper that does not run on the machine (wrong architecture,
+  or glibc older than 2.35).
+- Windows: check that antivirus software did not quarantine
+  `mullvad-browser-host.exe`.
 
-### `All 5 device slots are in use`
+### "All device slots are in use"
 
-Revoke an unused device in the extension's **Devices** section or in the Mullvad
-app, then retry.
+Mullvad allows five devices per account. Revoke an unused one under
+**Devices** in the popup or in the Mullvad app, then try again.
 
-### `Traffic blocked` / kill switch
+### "Traffic blocked"
 
-This is intentional. The tunnel dropped and the kill switch is blocking the
-browser. Click **Unblock traffic** to turn the VPN off, or **Retry VPN**.
+This is the kill switch: the tunnel dropped and browser traffic is blocked.
+Click **Retry VPN**, or **Unblock traffic** to turn the VPN off.
+
+### A credential-store prompt, or "Allow access in the … prompt, then retry"
+
+The helper is only ad-hoc signed, so after every update macOS asks once
+whether `mullvad-browser-host` may use its `MullvadBrowserVPN` Keychain entry.
+Enter your login password and choose **Always Allow**. On Linux a locked
+GNOME Keyring or KWallet asks to be unlocked in the same way.
+
+The prompt may be hidden behind other windows. Until you answer it,
+connecting fails with this message and the kill switch and lockdown keep
+blocking; auto-reconnect does not retry, so the prompt does not reappear in a
+loop. Answer it and click **Retry** (after a denial the helper waits 30
+seconds before asking again). To start over, delete the `MullvadBrowserVPN`
+entries (macOS: Keychain Access; Linux:
+`secret-tool clear service MullvadBrowserVPN`) and log in again.
 
 ### Split tunneling does not match
 
-Use a hostname, not a URL with a path:
+Use a host name, not a URL: `example.com`, not `https://example.com/page`.
 
-```text
-example.com          good
-https://example.com  wrong
-```
+### DNS content blockers do nothing
 
-Subdomains are included automatically. IPv6 rules are not supported.
-
-### DNS blockers do nothing
-
-Turn off Brave Secure DNS at `brave://settings/security`, then reconnect.
+Turn off the browser's secure DNS (see
+[DNS content blockers](#dns-content-blockers)) and reconnect.
 
 ### App-device mode fails
 
-- The Mullvad desktop app must be logged in.
-- The app must be disconnected.
-- Only one browser profile can use app-device mode at a time.
-- If the automatic key import fails, run:
-
-```bash
-bash "$HOME/Library/Application Support/MullvadBrowserVPN/native/import_app_device.sh"
-```
-
-### The helper still will not start
-
-```bash
-xattr -dr com.apple.quarantine "$HOME/Downloads/MullvadBrowserVPN-0.15.0-macos"
-bash "$HOME/Downloads/MullvadBrowserVPN-0.15.0-macos/install.command"
-```
-
-Then restart Brave.
+- The Mullvad desktop app must be logged in and disconnected, and no other
+  browser profile may be using app-device mode.
+- If the automatic key import fails, click **Copy command** in the
+  app-device section and run the copied command in a terminal. It runs
+  `native/import_app_device.sh` from the install location with this profile's
+  `--profile` id and asks for your password through `sudo`.
+- Linux asks through polkit (`pkexec`), which needs a running polkit
+  authentication agent; every major desktop has one.
 
 ---
 
 ## Uninstall
 
-Remove the helper and the installed extension copy:
+Run the uninstaller from the unpacked release folder. It shows where the
+helper is registered and asks for confirmation (`--yes` / `/yes` skips it):
 
-```bash
-bash uninstall.command
-```
+| | Remove the helper, the installed extension and the registrations | Also remove account state, keys and credential-store entries |
+|---|---|---|
+| macOS | `bash uninstall.command` | `bash uninstall.command --purge` |
+| Linux | `sh uninstall.sh` | `sh uninstall.sh --purge` |
+| Windows | `uninstall.cmd` | `uninstall.cmd /purge` (or `uninstall.ps1 -Purge`) |
 
-Remove local account state, device keys and logs as well:
-
-```bash
-bash uninstall.command --purge
-```
-
-Then remove the extension from `brave://extensions` if it is still listed. A
-device created by the extension may remain in your Mullvad account; revoke it in
-the Mullvad app or on the Mullvad website.
+Then remove the extension from the browser's extensions page if it is still
+listed. A device the extension created may remain on your Mullvad account;
+revoke it in the Mullvad app or on the Mullvad website.
 
 ---
 
-## Build from source
+## For contributors
 
-Requirements:
-
-- macOS with Xcode command line tools
-- `rustup`
-- `protoc` (the Mullvad PSK client generates gRPC types during the build)
-
-The repository pins Rust `1.100.0` and both Apple targets in
-`rust-helper/rust-toolchain.toml`.
-
-```bash
-cd rust-helper
-PROTOC=/path/to/protoc ./build-universal.sh
-cd ..
-bash scripts/package-release.sh
-```
-
-To publish the ZIP as a GitHub Release, authenticate `gh` as the repository
-owner and run:
-
-```bash
-gh auth login --hostname github.com --git-protocol https --web
-bash scripts/publish-release.sh
-```
-
-`build-universal.sh` detects the host architecture, builds both `arm64` and
-`x86_64`, uses `Cargo.lock` with `--locked`, and produces a universal helper. It
-also remaps the builder's home and repository paths so the published binary does
-not embed a local username.
-
-If Homebrew `protobuf` is broken, download protoc 29.3:
-
-```bash
-# Apple Silicon: protoc-29.3-osx-aarch_64.zip
-# Intel:         protoc-29.3-osx-x86_64.zip
-curl -fsSL https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-osx-aarch_64.zip -o /tmp/protoc.zip
-unzip -q /tmp/protoc.zip -d /tmp/protoc29
-PROTOC=/tmp/protoc29/bin/protoc ./build-universal.sh
-```
-
-The build needs internet access for crates.io and the pinned Mullvad Git
-dependency.
-
-For local development, `bash native/install.sh --rust` installs the helper from
-the repository and points you at `extension/`. The release installer is the
-standalone version under `release/`.
-
----
-
-## Repository layout
+### How it works
 
 ```text
-extension/                  Manifest V3 extension
-  manifest.json             Pinned extension key and permissions
-  background.js             Proxy/PAC, native port, reconnect, split rules
-  popup.html/css/js         Popup UI and settings
-
-native/
-  host.py                   Python fallback host (development only)
-  install.sh                Developer install from the repository
-  uninstall.sh              Developer uninstall
-  import_app_device.sh      Optional app-device key import fallback
-
-rust-helper/                Rust native helper (used by the release)
-  src/tunnel.rs             WireGuard tunnel and DNS
-  src/multihop.rs           Entry/exit relay relay
-  src/obfuscation.rs        Shadowsocks bridge
-  src/psk.rs                Post-quantum PSK exchange
-  src/state.rs              Per-profile state and app-device lock
-  build-universal.sh        Universal macOS build
-
-release/                    Standalone release installer and docs
-scripts/package-release.sh  Builds the GitHub Release ZIP
+Browser profile --(SOCKS5 127.0.0.1:<port>, or PAC for split tunneling)-->
+Helper: SOCKS5 server, userspace TCP/IP and WireGuard, DNS through the tunnel
+  --(WireGuard, optionally obfuscated)--> Mullvad relay(s) --> Internet
 ```
+
+The extension starts the helper through Chromium's native messaging and
+sends it JSON commands (`login`, `connect`, `status`, `diagnose`, ...). The
+helper logs in to the Mullvad API, creates or imports a WireGuard device,
+downloads the relay list, negotiates the post-quantum key, runs the tunnel
+and serves the SOCKS5 proxy. Split-tunneling PAC scripts are marked
+mandatory, so a script that cannot be evaluated blocks traffic instead of
+falling back to a direct connection.
+
+Developer documentation:
+
+- [`rust-helper/README.md`](rust-helper/README.md): the helper — build,
+  platforms, credential storage, protocol, security.
+- [`docs/obfuscation.md`](docs/obfuscation.md): anti-censorship methods.
+- [`docs/ipv6.md`](docs/ipv6.md): IPv6 inside the tunnel and to the relay.
+- [`docs/multihop-spike.md`](docs/multihop-spike.md): multihop and the
+  quantum-resistant key exchange.
+- [`tests/preview/README.md`](tests/preview/README.md): popup preview for
+  screenshots.
+
+### Build from source
+
+Build requirements, release builds and packaging are described in
+[`rust-helper/README.md`](rust-helper/README.md#build). For development,
+build the helper with `./build-release.sh` (Linux, Windows),
+`./build-universal.sh` (macOS) or `cargo build --release` in `rust-helper/`,
+then run:
+
+```bash
+bash native/install.sh                                        # macOS, Linux
+powershell -ExecutionPolicy Bypass -File native\install.ps1   # Windows
+```
+
+This takes the helper from `rust-helper/dist/` (the build scripts' output)
+or else `rust-helper/target/release/`, registers it and points you at the
+repository's `extension/` folder, so extension changes only need **Reload**
+on the extensions page. On Linux and Windows it runs the release installer
+and accepts its options. Remove it with the release uninstaller
+(`bash release/macos/uninstall.command`, `sh release/linux/uninstall.sh`,
+`release\windows\uninstall.ps1`; add `--purge` / `-Purge` to delete state).
+
+For a quick test in a throwaway profile, Brave, Edge and unbranded
+Chromium still accept `--load-extension=<repo>/extension` together with
+`--user-data-dir=<temporary folder>` (checked with Brave and Edge 158 on
+macOS). Google Chrome ignores the switch since version 137. It lasts for
+that one launch only; the installers do not use it.
+
+### Tests
+
+```bash
+node --test tests/extension/ tests/preview/   # extension, plain Node, no dependencies
+cd rust-helper && cargo test                  # helper, offline
+```
+
+### CI and releases
+
+`.github/workflows/ci.yml` runs on every push and pull request: the Rust
+checks and tests on macOS, Linux and Windows, `shellcheck` and a PowerShell
+parse check for the scripts, a run of the Linux installer, and the Node tests.
+
+The release version is the one in `extension/manifest.json`; the helper's own
+version is `HOST_VERSION` in `rust-helper/src/bin/mullvad-browser-host.rs`.
+To release, run `scripts/publish-release.sh` on a clean `main` whose version
+is not tagged yet. It builds nothing: it tags the commit `v<version>` and
+pushes `main` and the tag. The tag starts
+`.github/workflows/release.yml`, which builds every platform, packages each
+with `package-release.sh` and attaches the archives and a combined
+`SHA256SUMS` to a **draft** release. It refuses a tag that does not match the
+extension version and never publishes: review the draft and publish it by
+hand (`gh release edit v<version> --draft=false`).
+
+### Repository layout
+
+```text
+extension/          Manifest V3 extension: background/ (service worker),
+                    popup/, shared/ (code used by both)
+rust-helper/        The helper (GPL-3.0-only)
+native/             Developer install scripts; app-device import scripts
+release/            Shipped docs and the macos/, linux/, windows/ installers
+scripts/            package-release.sh, publish-release.sh, ci/
+tests/              extension/ (Node tests), preview/ (popup preview)
+docs/               Design notes and screenshots
+.github/workflows/  ci.yml, release.yml
+```
+
+### Native messaging host locations
+
+The host name is `net.mullvad.browser_vpn`. Sources: the Chrome
+documentation (["Native messaging"](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging),
+host location section) and the Microsoft Edge documentation
+(["Native messaging"](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging),
+step 3). The Brave, Vivaldi and Opera locations follow Chromium's
+per-product user data directory and registry path; those vendors do not
+document them.
+
+- **macOS and Linux:** a file
+  `<user data dir>/NativeMessagingHosts/net.mullvad.browser_vpn.json` whose
+  `path` is absolute. On macOS it points at `native/run_host.sh`. Linux user
+  data dirs: `~/.config/google-chrome` (and `-beta`, `-unstable`),
+  `~/.config/chromium`, `~/.config/BraveSoftware/Brave-Browser` (and `-Beta`,
+  `-Nightly`), `~/.config/microsoft-edge` (and `-beta`, `-dev`),
+  `~/.config/vivaldi`, `~/.config/opera`.
+- **Windows:** the manifest sits next to the helper; a key
+  `HKCU\Software\<product>\NativeMessagingHosts\net.mullvad.browser_vpn`
+  holds its full path, and `path` inside it is relative to the manifest's
+  folder. Keys written: `Google\Chrome` (Chrome, Beta and Dev; also for
+  Opera, on the unverified assumption that it reads that key),
+  `Google\Chrome SxS` (Canary), `Chromium`, `Microsoft\Edge` (Edge, Beta and
+  Dev; Edge also falls back to the Chromium and Chrome keys), `BraveSoftware\Brave-Browser` (and
+  `-Beta`, `-Nightly`) and `Vivaldi`. The keys created are listed in
+  `%LOCALAPPDATA%\MullvadBrowserVPN\registry-keys.txt` so the uninstaller
+  removes exactly those.
 
 ---
 
 ## License
 
 The extension and the rest of the repository are MIT licensed, except
-`rust-helper/`, which is **GPL-3.0-only** because it links against GPL-3.0
-components from the Mullvad VPN repository and `wireguard-netstack`.
+`rust-helper/`, which is **GPL-3.0-only** because it links GPL-3.0 components
+from the Mullvad VPN app repository and `wireguard-netstack`. The release
+includes both licence texts and [`release/NOTICE.txt`](release/NOTICE.txt);
+the corresponding source is this repository.
 
-The release includes both license texts. Corresponding source is this repository.
-
-Mullvad is a trademark of Mullvad VPN AB. This project is not affiliated with or
-endorsed by Mullvad.
-
----
-
-## Disclaimer
-
-This software is provided as-is, without warranty. It is not audited, not
-notarized, and not supported by Mullvad. You are responsible for complying with
-Mullvad's terms of service and with the laws that apply to you.
+Mullvad is a trademark of Mullvad VPN AB. This software is provided as is,
+without warranty. You are responsible for complying with Mullvad's terms of
+service and the laws that apply to you.

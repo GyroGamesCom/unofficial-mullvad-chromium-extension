@@ -1,0 +1,273 @@
+name: Release
+
+# Builds the helper for every platform, packages each release, and attaches
+# everything to a DRAFT GitHub release. Nothing is ever published by this
+# workflow: a maintainer reviews the draft and publishes it by hand.
+#
+# - Push a tag v<version>: build, package, draft release for that tag.
+# - Run it by hand (workflow_dispatch): build and package as workflow
+#   artifacts; with "draft_release" also a draft release for
+#   v<extension version> at the current commit.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      draft_release:
+        description: "Also create (or update) a draft GitHub release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # Windows x86_64: build aws-lc-sys with its checked-in NASM objects
+  # instead of requiring NASM on the runner. Ignored elsewhere.
+  AWS_LC_SYS_PREBUILT_NASM: "1"
+
+jobs:
+  macos:
+    name: macOS universal
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Timestamps from the commit
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - name: Install protoc
+        run: echo "PROTOC=$(bash scripts/ci/install-protoc.sh "$RUNNER_TEMP/protoc")" >> "$GITHUB_ENV"
+
+      - name: Install pinned Rust toolchain (both Apple targets)
+        working-directory: rust-helper
+        run: rustup toolchain install
+
+      # Universal arm64 + x86_64 binary, ad-hoc codesigned, paths remapped,
+      # symbols stripped ([profile.release]).
+      - name: Build
+        working-directory: rust-helper
+        run: CARGO="$(command -v cargo)" ./build-universal.sh
+
+      - name: Package
+        run: bash scripts/package-release.sh --platform macos --out "$RUNNER_TEMP/out"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos
+          path: |
+            ${{ runner.temp }}/out/*.zip
+            ${{ runner.temp }}/out/*.sha256
+            ${{ runner.temp }}/out/RELEASE_NOTES.md
+          if-no-files-found: error
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    # Ubuntu 22.04 (glibc 2.35): the binary runs on that and on newer
+    # distributions. The arm64 runner builds natively, no cross toolchain.
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Timestamps from the commit
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - name: Install protoc
+        run: echo "PROTOC=$(bash scripts/ci/install-protoc.sh "$RUNNER_TEMP/protoc")" >> "$GITHUB_ENV"
+
+      - name: Install pinned Rust toolchain
+        working-directory: rust-helper
+        run: rustup toolchain install
+
+      - name: Build
+        working-directory: rust-helper
+        run: ./build-release.sh
+
+      - name: Package
+        run: >-
+          bash scripts/package-release.sh --platform linux --arch ${{ matrix.arch }}
+          --helper rust-helper/dist/host/mullvad-browser-host --out "$RUNNER_TEMP/out"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/out/*.tar.gz
+            ${{ runner.temp }}/out/*.sha256
+            ${{ runner.temp }}/out/RELEASE_NOTES-*.md
+          if-no-files-found: error
+
+  windows-build:
+    name: Windows ${{ matrix.arch }} (build)
+    runs-on: windows-latest
+    # arm64 is cross-compiled on the x86_64 runner and needs clang-cl for
+    # ring and aws-lc-sys; it is best effort until proven in CI.
+    continue-on-error: ${{ matrix.arch == 'arm64' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Timestamps from the commit
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - name: Install protoc
+        run: echo "PROTOC=$(bash scripts/ci/install-protoc.sh "$RUNNER_TEMP/protoc")" >> "$GITHUB_ENV"
+
+      - name: Install pinned Rust toolchain and target
+        working-directory: rust-helper
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+
+      - name: Build
+        working-directory: rust-helper
+        run: ./build-release.sh --target ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helper-windows-${{ matrix.arch }}
+          path: rust-helper/dist/${{ matrix.target }}/mullvad-browser-host.exe
+          if-no-files-found: error
+
+  windows-package:
+    name: Windows ${{ matrix.arch }} (package)
+    needs: windows-build
+    # Packaged on Linux (zip, sha256sum); the same script as everywhere.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Timestamps from the commit
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - name: Fetch the helper
+        id: helper
+        continue-on-error: ${{ matrix.arch == 'arm64' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: helper-windows-${{ matrix.arch }}
+          path: ${{ runner.temp }}/helper
+
+      - name: Package
+        if: steps.helper.outcome == 'success'
+        run: >-
+          bash scripts/package-release.sh --platform windows --arch ${{ matrix.arch }}
+          --helper "$RUNNER_TEMP/helper/mullvad-browser-host.exe" --out "$RUNNER_TEMP/out"
+
+      - if: steps.helper.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/out/*.zip
+            ${{ runner.temp }}/out/*.sha256
+            ${{ runner.temp }}/out/RELEASE_NOTES-*.md
+          if-no-files-found: error
+
+  draft-release:
+    name: Draft GitHub release
+    needs: [macos, linux, windows-package]
+    # By hand only from main, so a draft is never built from a side branch.
+    if: startsWith(github.ref, 'refs/tags/v') || (inputs.draft_release && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: ${{ runner.temp }}/assets
+          merge-multiple: true
+
+      - name: Create or update the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          assets="$RUNNER_TEMP/assets"
+          version="$(sed -nE 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' extension/manifest.json | head -1)"
+          if [[ "$REF" == refs/tags/v* ]]; then tag="$REF_NAME"; else tag="v$version"; fi
+          # The tag must name the version that was built.
+          if [ "$tag" != "v$version" ]; then
+            echo "error: tag $tag does not match the extension version $version." >&2
+            exit 1
+          fi
+
+          # One SHA256SUMS over every archive, plus the per-platform notes.
+          (cd "$assets" && sha256sum ./*.zip ./*.tar.gz | sed 's| \./| |' > SHA256SUMS)
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            echo "Unofficial Mullvad Chromium Extension $version: unsigned builds for macOS, Linux and Windows."
+            echo
+            echo "Built by the Release workflow from commit $SHA. Check the SHA-256 files before installing."
+            for file in "$assets"/RELEASE_NOTES*.md; do
+              echo
+              echo "---"
+              echo
+              cat "$file"
+            done
+          } > "$notes"
+
+          files=("$assets"/*.zip "$assets"/*.tar.gz "$assets"/*.sha256 "$assets/SHA256SUMS")
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft > "$RUNNER_TEMP/draft" 2>/dev/null; then
+            if [ "$(cat "$RUNNER_TEMP/draft")" != "true" ]; then
+              echo "error: release $tag is already published; not touching it." >&2
+              exit 1
+            fi
+            gh release upload "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
+          else
+            gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" \
+              --draft --target "$SHA" --title "Unofficial Mullvad Chromium Extension $version" \
+              --notes-file "$notes"
+          fi

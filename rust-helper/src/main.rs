@@ -50,12 +50,10 @@ async fn main() -> Result<()> {
         .context("failed to prepare WireGuard config")?;
 
     log::info!("connecting WireGuard tunnel");
-    let tunnel = ManagedTunnel::connect_with_timeout(
-        wg,
-        Duration::from_secs(args.handshake_timeout),
-    )
-    .await
-    .context("WireGuard handshake failed")?;
+    let tunnel =
+        ManagedTunnel::connect_with_timeout(wg, Duration::from_secs(args.handshake_timeout))
+            .await
+            .context("WireGuard handshake failed")?;
     let netstack = tunnel.netstack();
     let resolver = Arc::new(DohResolver::new_tunneled(netstack.clone()));
 
@@ -164,9 +162,7 @@ async fn read_port(stream: &mut TcpStream) -> Result<u16> {
 }
 
 async fn write_reply(stream: &mut TcpStream, code: u8) -> Result<()> {
-    stream
-        .write_all(&[5, code, 0, 1, 0, 0, 0, 0, 0, 0])
-        .await?;
+    stream.write_all(&[5, code, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
     Ok(())
 }
 

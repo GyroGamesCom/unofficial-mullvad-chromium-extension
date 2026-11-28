@@ -1,115 +1,169 @@
 Unofficial Mullvad Chromium Extension
 Version __VERSION__ / helper __HOST_VERSION__
-Unsigned macOS build (Apple Silicon + Intel)
+__PLATFORM_LABEL__
+
+This is NOT an official Mullvad product. It is an independent, unsigned and
+unaudited project, not affiliated with or supported by Mullvad VPN AB. Use it
+at your own risk.
+
 
 WHAT THIS IS
 ------------
-This is a browser-only VPN for Brave and other Chromium browsers. It sends one
-browser profile through Mullvad WireGuard and leaves the rest of macOS direct.
-It is not an official Mullvad product and it is not a system-wide VPN.
+A Mullvad VPN for one browser profile in Brave and other Chromium browsers.
+That browser profile goes through Mullvad; every other program on your
+computer keeps using your normal connection.
 
-SCREENSHOTS
------------
-Open these files in the release folder:
+It has two parts, and the installer sets up both:
+- the browser extension (the button and settings in your browser), and
+- a small helper program that makes the actual VPN connection.
 
-  screenshots/browser.png   Brave with the extension connected
-  screenshots/popup.png     Full popup and settings
+The screenshots folder shows what the extension looks like (with made-up
+example data).
 
-The screenshots use example values and contain no real account or device data.
 
-REQUIREMENTS
-------------
-- macOS 12 or newer (Apple Silicon or Intel)
-- Brave, Chrome, Edge, Chromium, Vivaldi, Opera or Arc
-- Your own active Mullvad account
-- Optional: Mullvad desktop app, logged in and disconnected, for app-device mode
+WHAT YOU NEED
+-------------
+- macOS 12 or newer, Linux (64-bit, Ubuntu 22.04 / Debian 12 / Fedora 36 or
+  newer), or Windows 10 or 11.
+- Brave, Chrome, Edge, Chromium, Vivaldi or Opera (on a Mac also Arc).
+  On Linux the browser must not be installed as a Flatpak or Snap package:
+  those cannot start the helper.
+- Your own Mullvad account.
 
-INSTALL
--------
-1. Unzip this folder. Keep it somewhere you can find again, such as Downloads.
 
-2. Run the installer. Either:
-   - Right-click "install.command" and choose Open, or
-   - Open Terminal and run:
+STEP 1 - RUN THE INSTALLER
+--------------------------
+Do not run the installer as administrator or with sudo. It installs for
+your user only.
+
+On a Mac:
+  1. Unzip the download and keep the folder, for example in Downloads.
+  2. Right-click "install.command" and choose Open.
+     If macOS says it cannot be opened, open System Settings > Privacy &
+     Security, click "Open Anyway", and try again.
+  This build is not notarized by Apple. If the browser later says the
+  helper cannot be started, open Terminal and run these two lines
+  (replace the path with this folder's):
+       xattr -dr com.apple.quarantine "/path/to/this/folder"
        bash "/path/to/this/folder/install.command"
 
-   If macOS says the installer cannot be opened because it is from an
-   unidentified developer, open System Settings > Privacy & Security and click
-   "Open Anyway", then try again.
+On Linux:
+  1. Extract the download:
+       tar -xzf MullvadBrowserVPN-__VERSION__-linux-<arch>.tar.gz
+  2. Run, as your normal user:
+       sh MullvadBrowserVPN-__VERSION__-linux-<arch>/install.sh
 
-3. In Brave, open:
-       brave://extensions
+On Windows:
+  1. Right-click the ZIP and choose Extract All.
+  2. Double-click "install.cmd".
+     Windows SmartScreen or your antivirus may warn you, because the helper
+     is not signed. SHA256SUMS in this folder lists every file's checksum.
+     If your organisation blocks PowerShell scripts, the installer cannot
+     run; ask your administrator.
 
-4. Turn on "Developer mode" (top right).
+The installer lists the browsers it found. Type the numbers of the ones
+you want, or just press Enter for all of them. It then installs the
+helper, copies the extension folder's path, shows the folder and opens
+your browser (on a Mac, on its extensions page; macOS may ask once whether
+Terminal may control the browser). Keep the installer
+window open for step 2.
 
-5. Click "Load unpacked" and select the folder printed by the installer:
-       /Users/YOUR_NAME/Library/Application Support/MullvadBrowserVPN/extension
+The extension folder is:
+  Mac:     /Users/YOUR_NAME/Library/Application Support/MullvadBrowserVPN/extension
+  Linux:   /home/YOUR_NAME/.local/share/MullvadBrowserVPN/extension
+  Windows: C:\Users\YOUR_NAME\AppData\Local\MullvadBrowserVPN\extension
 
-6. Quit Brave completely, then open it again. This lets Brave read the native
-   messaging registration.
 
-7. Click the extension icon. Log in with your own Mullvad account number, choose
-   a country/city or leave Automatic selected, then click "Turn on VPN".
+STEP 2 - ADD THE EXTENSION TO YOUR BROWSER
+------------------------------------------
+The installer window shows these steps too.
+1. Open your browser's extensions page, if the installer has not, by
+   typing one of these in the address bar: brave://extensions,
+   chrome://extensions, edge://extensions, vivaldi://extensions or
+   opera://extensions
+2. Turn on "Developer mode".
+3. Click "Load unpacked". In the folder window, paste the extension folder
+   (the installer copies it; on Linux only if wl-copy, xclip or xsel is
+   installed, otherwise type it) and choose it:
+     Mac:     press Cmd+Shift+G, then Cmd+V, Return, and click Select.
+     Linux:   press Ctrl+L, then Ctrl+V, Enter, and click Select or Open.
+     Windows: press Alt+D, then Ctrl+V, Enter, and click Select Folder.
+4. Click the puzzle-piece icon in the toolbar, pin the extension, and click
+   its icon once.
+5. The installer window says "Success" when the extension has reached the
+   helper. If it does not, quit the browser completely and open it again
+   (on Windows, also quit it from the system tray next to the clock), then
+   click the icon again.
 
-8. Check your IP at https://am.i.mullvad.net/ - it should show a Mullvad exit
-   address, not your home address.
+STEP 3 - CONNECT
+----------------
+1. Click the extension's icon.
+2. Log in with your Mullvad account number.
+3. Choose a country and city, or leave "Automatic".
+4. Click "Turn on VPN".
+5. Visit https://am.i.mullvad.net/ - it should say you are using Mullvad.
 
-OPTIONAL SETTINGS
------------------
-- DNS content blockers: turn off Brave Secure DNS at
-  brave://settings/security. Otherwise Brave may use its own DNS-over-HTTPS and
-  bypass Mullvad's filtered DNS.
-- Incognito: open brave://extensions > Details > Allow in incognito.
-- App-device mode: keep the Mullvad desktop app logged in but disconnected. It
-  shares the app's device key and does not consume another device slot. Only one
-  browser profile can use it at a time.
-- Split tunneling: choose "Only selected sites" or "All sites except selected"
-  in Settings. Domains, wildcards, IPv4 addresses and IPv4 CIDR ranges are
-  supported. Local network bypass is on by default.
 
-IF macOS BLOCKS THE HELPER
---------------------------
-The helper is ad-hoc signed, not notarized by Apple. The installer removes the
-quarantine flag for installed files. If the browser still reports that the
-native helper cannot be started, run:
+GOOD TO KNOW
+------------
+- Kill switch (on by default): if the VPN connection drops, the browser is
+  blocked until you click "Retry VPN" or "Unblock traffic". This is on
+  purpose, so nothing leaks.
+- DNS content blockers (ads, trackers and more): turn off the browser's own
+  "secure DNS" setting (in Brave: brave://settings/security), or they will
+  not work.
+- Incognito windows: turn on "Protect incognito windows" in the extension's
+  settings, and "Allow in incognito" on the extensions page (Details).
+- Mac only: after installing or updating, macOS asks once whether
+  "mullvad-browser-host" may use its Keychain entry. Enter your password and
+  choose "Always Allow".
+- The extension uses one of your Mullvad account's device slots. On a Mac
+  or Linux you can instead share the Mullvad app's device ("Use Mullvad
+  desktop app device"); the Mullvad app must then stay logged in and
+  disconnected.
+- Only this browser is protected. Other browsers and programs are not.
+- More settings, explanations and troubleshooting:
+  https://github.com/GyroGamesCom/unofficial-mullvad-chromium-extension
 
-  xattr -dr com.apple.quarantine "/path/to/this/folder"
-  bash "/path/to/this/folder/install.command"
 
-Then fully quit and reopen Brave.
+PRIVACY
+-------
+- Your account number and keys are kept in your system's password store
+  (macOS Keychain, Windows Credential Manager, or the Linux keyring), or, if
+  that is not available, in files only your user account can read.
+- Your account number is sent only to Mullvad (api.mullvad.net). There is no
+  tracking or analytics.
+- Other programs running under your user account could also use the
+  browser's VPN connection while it is on.
+- The anti-censorship methods, IPv6, and the Linux and Windows versions
+  have not yet been tested against real Mullvad servers.
+
 
 UNINSTALL
 ---------
-Run:
+Run the uninstaller in this folder. It shows what is installed and asks
+before removing anything:
+  Mac:      bash uninstall.command
+  Linux:    sh uninstall.sh
+  Windows:  double-click uninstall.cmd
 
-  bash "/path/to/this/folder/uninstall.command"
+This removes the helper, the installed extension and its browser
+registration, but keeps your login. To remove your login and keys as well:
+  Mac:      bash uninstall.command --purge
+  Linux:    sh uninstall.sh --purge
+  Windows:  uninstall.cmd /purge
 
-To remove local account state, device keys and logs as well:
-
-  bash "/path/to/this/folder/uninstall.command" --purge
-
-Then remove the extension from brave://extensions if it is still listed. A
-device created by the extension may remain in your Mullvad account; revoke it in
+Then remove the extension on the browser's extensions page. The device the
+extension created may remain on your Mullvad account; you can remove it in
 the Mullvad app or on the Mullvad website.
 
-PRIVACY AND LIMITS
-------------------
-- The account number, access token, WireGuard private key and configuration are
-  stored locally in ~/Library/Application Support/MullvadBrowserVPN/ with 0600
-  permissions. They are not stored in chrome.storage and are not sent anywhere
-  except api.mullvad.net.
-- The local SOCKS5 proxy listens on 127.0.0.1 only and has no authentication.
-  Any local process can use it while the tunnel is connected.
-- IPv6 is not supported end-to-end. This build is IPv4-only.
-- QUIC, LWO and udp2tcp obfuscators are not implemented; anti-censorship uses
-  Shadowsocks over UDP.
-- Only browser traffic is routed. Safari, Finder, Terminal and other apps stay
-  direct.
-- This is an unsigned, unaudited personal project. Use it at your own risk.
+To update, download the new release and run its installer: your login is
+kept. Then click the reload button on the extension's card on the
+extensions page.
 
-MORE INFORMATION
-----------------
-https://github.com/GyroGamesCom/unofficial-mullvad-chromium-extension
 
-This release includes GPL-3.0 code. See LICENSE-GPL-3.0 and NOTICE.txt.
-The extension and the rest of the repository are MIT licensed.
+LICENCES
+--------
+The extension is MIT licensed (LICENSE-MIT). The helper is GPL-3.0 licensed
+(LICENSE-GPL-3.0) and uses third-party components listed in NOTICE.txt.
+Source code: https://github.com/GyroGamesCom/unofficial-mullvad-chromium-extension

@@ -2,7 +2,7 @@
 name = "mullvad-browser-rs"
 version = "0.1.0"
 edition = "2021"
-description = "Userspace WireGuard SOCKS5 helper for the browser extension (Rust prototype)"
+description = "Native helper of the Unofficial Mullvad Chromium Extension: userspace WireGuard tunnel and SOCKS5 proxy"
 license = "GPL-3.0-only"
 
 [dependencies]
@@ -21,11 +21,66 @@ rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-shadowsocks = { version = "1.25", default-features = false, features = ["aead-cipher", "stream-cipher"] }
-smoltcp = { version = "0.12", default-features = false, features = ["medium-ip", "proto-ipv4", "socket-udp", "std", "log"] }
+smoltcp = { version = "0.12", default-features = false, features = ["medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-udp", "std", "log"] }
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
-talpid-tunnel-config-client = { git = "https://github.com/mullvad/mullvadvpn-app", package = "talpid-tunnel-config-client" }
-talpid-types = { git = "https://github.com/mullvad/mullvadvpn-app", package = "talpid-types" }
+talpid-tunnel-config-client = { git = "https://github.com/mullvad/mullvadvpn-app", rev = "a28986ada17e1bd49220cee4e7807748e550e2f2", package = "talpid-tunnel-config-client" }
+talpid-types = { git = "https://github.com/mullvad/mullvadvpn-app", rev = "a28986ada17e1bd49220cee4e7807748e550e2f2", package = "talpid-types" }
+# Mullvad's WireGuard obfuscation transports (UDP-over-TCP, QUIC/MASQUE, LWO,
+# and the multiplexer behind "auto"), used as a library with a no-op socket
+# bypass: this helper has no tunnel device, so nothing needs excluding.
+tunnel-obfuscation = { git = "https://github.com/mullvad/mullvadvpn-app", rev = "a28986ada17e1bd49220cee4e7807748e550e2f2", package = "tunnel-obfuscation" }
+talpid-net = { git = "https://github.com/mullvad/mullvadvpn-app", rev = "a28986ada17e1bd49220cee4e7807748e550e2f2", package = "talpid-net" }
+# Only for its `WireGuardConfig` type and the standalone prototype binary
+# (`src/main.rs`). The helper's WireGuard layer (`src/wg.rs`) is built on
+# gotatun's noise session directly.
 wireguard-netstack = "0.3.0"
+# The WireGuard noise session (`noise::Tunn`) behind every tunnel of the
+# helper. Same version and features as Mullvad's client at the pinned
+# revision; unlike gotatun 0.2 (inside wireguard-netstack) it exposes
+# `TimerParams`, which LWO v2 needs (see docs/obfuscation.md).
+gotatun = { version = "0.10.3", default-features = false, features = ["aws-lc-rs"] }
+# 1 MiB socket buffers for the WireGuard UDP socket.
+socket2 = "0.6"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
+# Credential-store API. Each platform store is a separate crate (keyring v4
+# layout); only the stores this build supports are linked.
+keyring-core = "1.1"
+
+[dev-dependencies]
+# Paused virtual time for the deterministic address-selection tests.
+tokio = { version = "1", features = ["full", "test-util"] }
+# Server halves for the loopback obfuscation tests: Mullvad's MASQUE proxy
+# server, the tcp2udp side of udp-over-tcp, and a throwaway self-signed TLS
+# certificate generated per test run, and the server side of Shadowsocks
+# (the relay-hosted service, same crate Mullvad's client uses).
+shadowsocks = { version = "1.25", default-features = false, features = ["aead-cipher"] }
+mullvad-masque-proxy = { git = "https://github.com/mullvad/mullvadvpn-app", rev = "a28986ada17e1bd49220cee4e7807748e550e2f2", package = "mullvad-masque-proxy" }
+udp2tcp = { version = "0.5", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Generic passwords in the login keychain (Keychain Services).
+apple-native-keyring-store = { version = "1.0.3", default-features = false, features = ["keychain"] }
+
+[target.'cfg(windows)'.dependencies]
+# Generic credentials in the Windows Credential Manager. "search" lets the
+# uninstaller (--purge-credentials) find every entry of the service.
+windows-native-keyring-store = { version = "1.1.0", default-features = false, features = ["search"] }
+# OpenProcess/GetExitCodeProcess for the leftover-file liveness check,
+# CREATE_NO_WINDOW for the Mullvad CLI, and for the SOCKS5 peer check the
+# TCP owner table (IpHelper), the token user (Security) and
+# SO_EXCLUSIVEADDRUSE (WinSock).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Secret Service over D-Bus with zbus (pure Rust: no libdbus) and RustCrypto
+# for the session encryption (no OpenSSL). async-io rather than tokio,
+# because the store runs on a plain thread outside the tokio runtime.
+zbus-secret-service-keyring-store = { version = "1.0.1", features = ["rt-async-io-crypto-rust"] }
+
+[profile.release]
+# No symbol tables in published binaries (smaller, and nothing about the
+# build machine beyond the remapped panic locations).
+strip = "symbols"

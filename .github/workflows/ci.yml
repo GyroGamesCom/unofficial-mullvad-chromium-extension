@@ -1,0 +1,165 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust helper (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: rust-helper
+    env:
+      CARGO_TERM_COLOR: always
+      # aws-lc-sys (pulled in through quinn/rustls by Mullvad's crates) needs
+      # NASM on Windows x86_64 unless it uses its checked-in prebuilt NASM
+      # objects. Ignored on the other platforms.
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # talpid-tunnel-config-client generates gRPC types with protoc. A
+      # pinned release, checked against its SHA-256, on every runner.
+      - name: Install protoc
+        run: |
+          protoc_bin="$(bash ../scripts/ci/install-protoc.sh "$RUNNER_TEMP/protoc")"
+          echo "PROTOC=$protoc_bin" >> "$GITHUB_ENV"
+
+      # rustup reads rust-toolchain.toml in this directory and installs the
+      # pinned toolchain. The minimal profile has no rustfmt or clippy, so
+      # add them explicitly.
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup component add rustfmt clippy
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust-helper
+
+      - name: cargo fmt
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --locked
+
+      - name: cargo build --release
+        run: cargo build --locked --release
+
+  scripts:
+    name: Shell and PowerShell scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # bash scripts: macOS installers, build and packaging scripts, the
+      # developer install. POSIX sh: the Linux installers and the Linux
+      # app-device import, also checked with dash.
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          # Warnings and errors fail the job; style notes are only shown.
+          shellcheck -x -S warning \
+            release/macos/install.command release/macos/uninstall.command \
+            native/install.sh native/import_app_device.sh \
+            rust-helper/build-universal.sh rust-helper/build-release.sh \
+            scripts/package-release.sh scripts/publish-release.sh \
+            scripts/ci/install-protoc.sh
+          shellcheck -x -S warning -s sh \
+            release/linux/install.sh release/linux/uninstall.sh \
+            native/import_app_device_linux.sh
+          sudo apt-get install -y -qq dash >/dev/null
+          for script in release/linux/install.sh release/linux/uninstall.sh native/import_app_device_linux.sh; do
+            dash -n "$script"
+          done
+
+      - name: Linux installer against a temporary home
+        run: |
+          set -euo pipefail
+          fake="$RUNNER_TEMP/fake-install"
+          mkdir -p "$fake/home/.config/BraveSoftware/Brave-Browser" "$fake/home/.var/app/com.google.Chrome" "$fake/bundle/native"
+          cp -R extension "$fake/bundle/extension"
+          cp release/linux/install.sh release/linux/uninstall.sh "$fake/bundle/"
+          cp native/import_app_device_linux.sh "$fake/bundle/native/import_app_device.sh"
+          # A stand-in helper: the installer only runs --version and
+          # --purge-credentials.
+          printf '#!/bin/sh\nexit 0\n' > "$fake/bundle/native/mullvad-browser-host"
+          # Never prompts, opens a browser or waits here (no terminal), but
+          # say so explicitly.
+          env -i HOME="$fake/home" PATH=/usr/bin:/bin dash "$fake/bundle/install.sh" --yes --no-open --no-wait </dev/null | tee "$fake/first.txt"
+          grep -q '^Installed' "$fake/first.txt"
+          test -f "$fake/home/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/net.mullvad.browser_vpn.json"
+          test -x "$fake/home/.local/share/MullvadBrowserVPN/native/mullvad-browser-host"
+          python3 -m json.tool "$fake/home/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/net.mullvad.browser_vpn.json"
+          # A second run updates in place; an unknown browser key is refused.
+          env -i HOME="$fake/home" PATH=/usr/bin:/bin dash "$fake/bundle/install.sh" --browsers brave --no-open --no-wait </dev/null | tee "$fake/second.txt"
+          grep -q '^Updated' "$fake/second.txt"
+          if env -i HOME="$fake/home" PATH=/usr/bin:/bin dash "$fake/bundle/install.sh" --browsers nosuchbrowser </dev/null; then exit 1; fi
+          env -i HOME="$fake/home" PATH=/usr/bin:/bin dash "$fake/bundle/uninstall.sh" --purge --yes </dev/null
+          test ! -e "$fake/home/.local/share/MullvadBrowserVPN"
+          test ! -e "$fake/home/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts"
+
+      - name: PowerShell parse check
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($file in @('release/windows/install.ps1', 'release/windows/uninstall.ps1', 'native/install.ps1')) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$errors)
+            if ($errors) { $errors | ForEach-Object { Write-Host "${file}: $_" }; $failed = $true } else { Write-Host "parsed $file" }
+          }
+          if (Get-Module -ListAvailable PSScriptAnalyzer) {
+            $issues = Invoke-ScriptAnalyzer -Path release/windows, native -Recurse -Severity Error
+            if ($issues) { $issues | Format-Table -AutoSize | Out-String | Write-Host; $failed = $true }
+          } else {
+            Write-Host 'PSScriptAnalyzer is not installed on this runner; parse check only.'
+          }
+          if ($failed) { exit 1 }
+
+  extension:
+    name: Extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Manifest sanity check
+        run: |
+          node -e '
+            const fs = require("fs");
+            const manifest = JSON.parse(fs.readFileSync("extension/manifest.json", "utf8"));
+            if (manifest.manifest_version !== 3) throw new Error("manifest_version must be 3");
+            if (!manifest.version) throw new Error("manifest has no version");
+            console.log(`manifest.json OK (version ${manifest.version})`);
+          '
+
+      - name: Unit tests
+        run: node --test tests/extension/ tests/preview/

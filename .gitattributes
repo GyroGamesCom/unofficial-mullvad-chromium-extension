@@ -1,0 +1,6 @@
+# LF everywhere (also on Windows checkouts, so rustfmt and the shell
+# scripts see the same bytes), CRLF only for the Windows scripts.
+* text=auto eol=lf
+*.png binary
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

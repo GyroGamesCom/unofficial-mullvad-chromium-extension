@@ -17,6 +17,8 @@
     </header>
 
     <main>
+      <p id="helperMissing" class="warn" hidden></p>
+
       <section id="loginView" class="view" hidden>
         <p class="lede">
           Log in with the account number from your Mullvad app. The helper creates
@@ -42,32 +44,34 @@
           <button id="disableLockdown" class="link">Turn off lockdown</button>
         </p>
         <p class="fineprint">
-          The number is stored only on this Mac (permissions 0600) and is sent only
-          to api.mullvad.net.
+          The number is stored only on <span data-computer>this computer</span> (in the
+          system credential store when available, otherwise in a file only your user
+          can read) and is sent only to api.mullvad.net.
         </p>
 
         <details id="appDeviceDetails" class="appDevice">
           <summary>Use Mullvad desktop app device (experimental)</summary>
+          <p id="appDeviceUnsupported" class="warn" hidden></p>
           <p class="fineprint">
-            Shares the WireGuard key used by the desktop app, so this Mac uses only
-            one device slot. Keep the app disconnected while the extension is
-            connected.
+            Shares the WireGuard key used by the desktop app, so
+            <span data-computer>this computer</span> uses only one device slot. Keep
+            the app disconnected while the extension is connected.
           </p>
           <p class="fineprint">
             Log in to the Mullvad app and leave it disconnected. Then click
-            <strong>Use app device</strong>; macOS may ask for authorization to
-            read the app's root-only key. If that does not work, run the fallback
-            command in Terminal:
+            <strong>Use app device</strong>; <span id="appDeviceAuth">your system may
+            ask for administrator authorization</span> to read the app's protected
+            key.<span id="importCommandIntro" hidden> If that does not work, run the fallback
+            command in a terminal:</span>
           </p>
-          <code id="importCommand" class="importCommand">bash "$HOME/Library/Application Support/MullvadBrowserVPN/native/import_app_device.sh"</code>
+          <code id="importCommand" class="importCommand" hidden></code>
           <div class="siteActions">
-            <button id="copyImportCommand" class="link">Copy command</button>
+            <button id="copyImportCommand" class="link" hidden>Copy command</button>
             <button id="useAppDevice" class="add">Use app device</button>
           </div>
           <p class="fineprint">
             After the app rotates its key, the next connect asks for authorization
-            again. If the prompt is cancelled, run the fallback command. Never
-            connect the app and the extension at the same time.
+            again. Never connect the app and the extension at the same time.
           </p>
         </details>
       </section>
@@ -98,6 +102,11 @@
 
         <button id="toggleButton" class="primary big">Turn on VPN</button>
         <button id="retryButton" class="link retry" hidden>Retry VPN</button>
+
+        <p id="credentialsLocked" class="warn" role="alert" hidden>
+          <span id="credentialsLockedText">Allow access in the system keychain prompt, then retry.</span>
+          <button id="credentialsRetry" class="link">Retry</button>
+        </p>
 
         <div class="serverBox">
           <div class="serverHeader">
@@ -201,20 +210,29 @@
           <label class="field compact">
             <span>Anti-censorship</span>
             <select id="obfuscation">
-              <option value="auto">Automatic (direct, then bridge)</option>
-              <option value="off">Off (direct WireGuard)</option>
-              <option value="shadowsocks">Shadowsocks bridge (UDP)</option>
+              <option value="auto">Automatic</option>
+              <option value="off">Off (plain WireGuard)</option>
+              <option value="shadowsocks">Shadowsocks</option>
+              <option value="udp2tcp">UDP-over-TCP</option>
+              <option value="quic">QUIC</option>
+              <option value="lwo">LWO (lightweight)</option>
             </select>
           </label>
+          <p id="obfuscationHelp" class="fineprint"></p>
+          <p id="obfuscationWarning" class="warn" hidden></p>
           <label class="field compact">
             <span>Device IP version</span>
             <select id="deviceIpVersion">
-              <option value="auto">Automatic (IPv4)</option>
+              <option value="auto">Automatic</option>
               <option value="ipv4">IPv4</option>
+              <option value="ipv6">IPv6</option>
             </select>
           </label>
           <p class="fineprint">
-            This build is IPv4-only; IPv6 is not supported yet.
+            How this browser reaches the Mullvad relay. Automatic uses IPv4
+            unless only IPv6 can reach it. Sites use IPv6 inside the tunnel
+            whenever the device has an IPv6 tunnel address, whatever this is
+            set to.
           </p>
           <label class="check">
             <input id="notifications" type="checkbox" />
@@ -254,7 +272,7 @@
               id="sitesInput"
               rows="4"
               spellcheck="false"
-              placeholder="# one rule per line&#10;example.com&#10;*.example.org&#10;ads*.example.net&#10;192.168.1.0/24"
+              placeholder="# one rule per line&#10;example.com&#10;*.example.org&#10;ads*.example.net&#10;192.168.1.0/24&#10;2001:db8::/32"
             ></textarea>
             <div class="siteActions">
               <button id="exportSites" class="link">Export</button>
@@ -266,8 +284,9 @@
           <button id="saveSites" class="link" hidden>Save domains</button>
           <p class="fineprint">
             Rules can be domains (example.com also matches subdomains), wildcards
-            (*.example.com or ads*.example.com), IPv4 addresses or CIDR ranges
-            (192.168.1.0/24). Lines starting with # are ignored. WebRTC is
+            (*.example.com or ads*.example.com), IPv4 or IPv6 addresses, or
+            CIDR ranges (192.168.1.0/24, 2001:db8::/32). Lines starting with #
+            are ignored. WebRTC is
             disabled in whole-browser and except modes; in only-selected mode it
             is not, unless lockdown is on.
           </p>
@@ -341,6 +360,10 @@
             <span id="deviceSlots">—</span>
           </div>
           <div class="accountRow">
+            <span class="muted">IP versions</span>
+            <span id="ipVersionInfo">—</span>
+          </div>
+          <div class="accountRow">
             <span class="muted">DNS blocking</span>
             <span id="dnsBlocking">Off</span>
           </div>
@@ -348,11 +371,19 @@
             <span class="muted">Paid until</span>
             <span id="accountExpiry">—</span>
           </div>
+          <div class="accountRow">
+            <span class="muted">Keys stored in</span>
+            <span id="credentialStorage">—</span>
+          </div>
+
+          <p id="ipv6Note" class="fineprint" hidden></p>
+
+          <p id="credentialWarning" class="warn" hidden></p>
 
           <p id="appDeviceWarning" class="warn" hidden>
             Experimental: this VPN uses the Mullvad desktop app's device key. Keep
             the app disconnected while connected here. After key rotation the next
-            connect asks macOS for authorization automatically.
+            connect asks the system for authorization automatically.
           </p>
 
           <p id="deviceWarning" class="warn" hidden>
@@ -369,10 +400,10 @@
         </div>
 
         <p class="note">
-          Only traffic from this Chrome profile goes through Mullvad. Other apps on
-          this Mac are unaffected. Each Brave profile has its own tunnel, settings
-          and split tunneling list; app-device mode can be used by one profile at
-          a time.
+          Only traffic from this browser profile goes through Mullvad. Other apps on
+          <span data-computer>this computer</span> are unaffected. Each browser
+          profile has its own tunnel, settings and split tunneling list; app-device
+          mode can be used by one profile at a time.
         </p>
       </section>
 
@@ -390,10 +421,10 @@
       <span>Unofficial · uses your Mullvad account</span>
       <span class="versionLine">
         <span id="helperInfo" class="helper">helper: …</span>
-        <span id="version">v0.15.0</span>
+        <span id="version">v0.16.0</span>
       </span>
     </footer>
 
-    <script src="popup.js"></script>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>

@@ -1,81 +1,60 @@
 #!/bin/bash
-# Publish the unsigned release to GitHub.
+# Start a release: tag the current commit and push it. Nothing is built or
+# uploaded here.
 #
-# Run this only after `scripts/package-release.sh` has produced the ZIP and
-# after `gh auth login` has authenticated as GyroGamesCom.
+# Pushing the tag v<version> runs .github/workflows/release.yml, which builds
+# the macOS, Linux and Windows packages on GitHub's runners and attaches them
+# to a DRAFT release. Review the draft (assets, SHA256SUMS, notes) and
+# publish it by hand, for example:
+#
+#   gh release edit v<version> --draft=false
+#
+# Usage: scripts/publish-release.sh [--remote NAME]   (default: origin)
+#
+# Requirements: a clean working tree on main, the version in
+# extension/manifest.json not tagged yet (or tagged at this commit).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-OWNER="GyroGamesCom"
-REPO="$OWNER/unofficial-mullvad-chromium-extension"
-DESCRIPTION="Unofficial Mullvad VPN for Brave and other Chromium profiles on macOS."
-VERSION="$(sed -nE 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' extension/manifest.json | head -1)"
-ZIP="dist/MullvadBrowserVPN-$VERSION-macos.zip"
-CHECKSUM="$ZIP.sha256"
-NOTES="dist/RELEASE_NOTES.md"
-TAG="v$VERSION"
-
+REMOTE="origin"
 say() { printf '%s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-command -v gh >/dev/null 2>&1 || fail "GitHub CLI (gh) is required."
-gh auth status >/dev/null 2>&1 || fail "Run: gh auth login --hostname github.com --git-protocol https --web"
-ACTIVE="$(gh api user --jq .login 2>/dev/null || true)"
-[ "$ACTIVE" = "$OWNER" ] || fail "Active gh account is '${ACTIVE:-none}', expected '$OWNER'. Run: gh auth switch --user $OWNER (or gh auth login)."
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --remote)
+      [ $# -ge 2 ] || fail "--remote needs a value"
+      REMOTE="$2"
+      shift 2
+      ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    *) fail "unknown option: $1" ;;
+  esac
+done
 
-# Git can still have an older credential cached in the macOS keychain. Point
-# GitHub HTTPS operations at the currently active gh account.
-gh auth setup-git >/dev/null 2>&1 || true
+VERSION="$(sed -nE 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' extension/manifest.json | head -1)"
+[ -n "$VERSION" ] || fail "could not read the extension version"
+TAG="v$VERSION"
 
-[ -f "$ZIP" ] || fail "$ZIP not found. Run: bash scripts/package-release.sh"
-[ -f "$CHECKSUM" ] || fail "$CHECKSUM not found."
-[ -f "$NOTES" ] || fail "$NOTES not found."
+git remote get-url "$REMOTE" >/dev/null 2>&1 || fail "git remote '$REMOTE' does not exist."
+[ "$(git rev-parse --abbrev-ref HEAD)" = "main" ] || fail "Releases are tagged on main."
+[ -z "$(git status --porcelain)" ] || fail "The working tree is not clean. Commit or stash changes first."
 
-if [ -n "$(git status --porcelain)" ]; then
-  fail "The working tree is not clean. Commit or stash changes first."
-fi
-
-if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-  git tag -a "$TAG" -m "Unofficial Mullvad Chromium Extension $VERSION (unsigned macOS)"
-fi
-
-if ! gh repo view "$REPO" >/dev/null 2>&1; then
-  say "Creating $REPO..."
-  gh repo create "$REPO" --public --description "$DESCRIPTION"
-fi
-
-if ! git remote get-url origin >/dev/null 2>&1; then
-  git remote add origin "https://github.com/$REPO.git"
-fi
-
-say "Pushing main and $TAG..."
-git push -u origin main
-git push origin "$TAG"
-
-say "Updating repository description and topics..."
-gh repo edit "$REPO" \
-  --description "$DESCRIPTION" \
-  --add-topic mullvad \
-  --add-topic wireguard \
-  --add-topic chromium-extension \
-  --add-topic brave \
-  --add-topic macos \
-  --add-topic vpn >/dev/null
-
-if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-  say "Release $TAG already exists; uploading assets..."
-  gh release upload "$TAG" "$ZIP" "$CHECKSUM" --repo "$REPO" --clobber
+HEAD_SHA="$(git rev-parse HEAD)"
+if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+  [ "$(git rev-parse "$TAG^{commit}")" = "$HEAD_SHA" ] ||
+    fail "$TAG already exists on another commit. Bump the version in extension/manifest.json."
 else
-  say "Creating release $TAG..."
-  gh release create "$TAG" "$ZIP" "$CHECKSUM" \
-    --repo "$REPO" \
-    --title "v$VERSION - Unofficial Mullvad Chromium Extension (unsigned macOS)" \
-    --notes-file "$NOTES"
+  git tag -a "$TAG" -m "Unofficial Mullvad Chromium Extension $VERSION"
 fi
+
+say "Pushing main and $TAG to $REMOTE..."
+git push "$REMOTE" main
+git push "$REMOTE" "$TAG"
 
 say ""
-say "Published: https://github.com/$REPO/releases/tag/$TAG"
-say "Asset:     $(basename "$ZIP")"
-say "SHA-256:   $(awk '{print $1}' "$CHECKSUM")"
+say "The Release workflow now builds every platform and creates a draft release"
+say "for $TAG. Review it, then publish it by hand:"
+say "  gh release edit $TAG --draft=false"

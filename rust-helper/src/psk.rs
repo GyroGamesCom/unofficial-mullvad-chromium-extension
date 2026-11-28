@@ -1,3 +1,4 @@
+use crate::netstack::{NetStack, TcpConnection};
 use anyhow::{anyhow, Context, Result};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -5,7 +6,6 @@ use std::time::Duration;
 use talpid_tunnel_config_client::{request_ephemeral_peer_over_stream, CONFIG_SERVICE_PORT};
 use talpid_types::net::wireguard::PrivateKey;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
-use wireguard_netstack::{NetStack, TcpConnection};
 
 use crate::state::Device;
 
@@ -83,11 +83,7 @@ async fn bridge_stream(stream: DuplexStream, connection: Arc<TcpConnection>) {
         let connection = connection.clone();
         async move {
             let mut buffer = vec![0u8; 16 * 1024];
-            loop {
-                let n = match client_read.read(&mut buffer).await {
-                    Ok(n) => n,
-                    Err(_) => break,
-                };
+            while let Ok(n) = client_read.read(&mut buffer).await {
                 if n == 0 {
                     break;
                 }

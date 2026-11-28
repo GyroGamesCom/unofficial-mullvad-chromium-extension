@@ -3,25 +3,44 @@ Third-party notices
 
 This release contains:
 
-1. The browser extension and repository code, licensed under the MIT License.
-   See LICENSE-MIT.
+1. The browser extension and the repository's other code, licensed under the
+   MIT License. See LICENSE-MIT.
 
-2. mullvad-browser-host, licensed under GNU GPL version 3 only.
-   See LICENSE-GPL-3.0.
+2. The helper program mullvad-browser-host, licensed under the GNU General
+   Public License version 3 only. See LICENSE-GPL-3.0.
 
-   The helper links against GPL-3.0 components, including wireguard-netstack
-   and talpid-tunnel-config-client from the Mullvad VPN repository.
+   The helper links these GPL components:
+   - talpid-tunnel-config-client, talpid-types, tunnel-obfuscation,
+     mullvad-masque-proxy, talpid-net and talpid-error from the Mullvad VPN
+     app repository (GPL-3.0-or-later);
+   - wireguard-netstack (GPL-3.0).
+
+   Its WireGuard sessions use gotatun by Mullvad VPN AB (MPL-2.0; derived
+   from Cloudflare's boringtun), unmodified.
+
+   Its WireGuard obfuscation (Shadowsocks, UDP-over-TCP, QUIC, LWO and the
+   automatic race) also uses shadowsocks (MIT), udp2tcp by Mullvad VPN AB
+   (MIT OR Apache-2.0), quinn (MIT OR Apache-2.0), h3, h3-quinn and
+   h3-datagram (MIT), and fearless_simd (Apache-2.0 OR MIT).
+
+   Secrets are stored through keyring-core (MIT OR Apache-2.0) and, per
+   platform, apple-native-keyring-store (macOS), windows-native-keyring-store
+   and windows-sys (Windows), or zbus-secret-service-keyring-store and
+   secret-service (all MIT OR Apache-2.0) and zbus (MIT) (Linux).
+
+   The full list of Rust crates, with versions, is in rust-helper/Cargo.lock
+   in the corresponding source.
 
 Corresponding source code:
 
   https://github.com/GyroGamesCom/unofficial-mullvad-chromium-extension
 
-The source tree includes Cargo.lock, build scripts and all changes needed to
-rebuild the helper.
+The source tree includes Cargo.lock, the build scripts and everything needed
+to rebuild the helper.
 
-Mullvad is a trademark of Mullvad VPN AB. This project is not affiliated with,
-endorsed by, or supported by Mullvad VPN AB. It uses Mullvad's public API and
-relay network with the user's own account.
+Mullvad is a trademark of Mullvad VPN AB. This project is not affiliated
+with, endorsed by or supported by Mullvad VPN AB. It uses Mullvad's public API
+and relay network with the user's own account.
 
-This is an unsigned, unaudited personal project. It is provided without
-warranty. Use it at your own risk.
+This is an unsigned, unaudited project, provided without warranty. Use it at
+your own risk.

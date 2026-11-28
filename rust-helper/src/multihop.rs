@@ -2,132 +2,49 @@
 //!
 //! Mullvad multihop is two WireGuard tunnels: the client first connects to an
 //! entry relay, then sends the exit relay's WireGuard UDP packets through that
-//! entry tunnel. This module provides the missing UDP transport without
-//! changing `wireguard-netstack`.
+//! entry tunnel. This module provides that UDP transport.
 //!
-//! The entry tunnel is built from the crate's public `WireGuardTunnel` API and
-//! a small UDP-only smoltcp stack. The exit tunnel is a normal
-//! `ManagedTunnel`; its UDP endpoint is redirected to a loopback relay which
-//! forwards datagrams through the entry stack.
+//! The entry tunnel is a [`WgTunnel`] (the helper's WireGuard layer) with
+//! a small UDP-only smoltcp stack. The exit tunnel is a normal dual-stack
+//! [`crate::netstack::Tunnel`]; its UDP endpoint is redirected to a loopback
+//! relay which forwards datagrams through the entry stack.
 
+use crate::netstack::{
+    spawn_watched, spawn_wireguard_loops, tunnel_interface, TunnelAddrs, TunnelHealth,
+    VirtualDevice,
+};
 use crate::state::{Device, RelayInfo};
+use crate::transport::{PeerPin, RelayTask};
 use crate::tunnel::build_config;
+use crate::wg::{TimerParams, WgTunnel};
 use anyhow::{anyhow, Context, Result};
 use bytes::BytesMut;
 use parking_lot::Mutex;
-use smoltcp::iface::{Config as IfaceConfig, Interface, PollResult, SocketHandle, SocketSet};
-use smoltcp::phy::{Device as PhyDevice, DeviceCapabilities, Medium, RxToken, TxToken};
+use smoltcp::iface::{Interface, PollResult, SocketHandle, SocketSet};
 use smoltcp::socket::udp;
 use smoltcp::time::Instant as SmolInstant;
-use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint};
-use std::collections::VecDeque;
+use smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
-use tokio::task::{JoinHandle, JoinSet};
-use wireguard_netstack::WireGuardTunnel;
+use tokio::task::JoinSet;
 
 /// MTU of the entry stack. This must be large enough to carry an exit
-/// WireGuard packet (exit MTU + 32 bytes) plus outer IPv4/UDP headers
-/// (28 bytes). We use 1380 so the outer WireGuard packet is at most 1412
-/// bytes, which is safe on normal 1500-byte paths.
+/// WireGuard packet (exit MTU + 32 bytes) plus the IPv4/UDP headers inside
+/// the entry tunnel (28 bytes). On the wire the entry packet grows by another
+/// 32 bytes of WireGuard and 28 (IPv4) or 48 (IPv6) bytes of outer UDP
+/// header: at most 1460 bytes, which is safe on normal 1500-byte paths.
 pub const DEFAULT_ENTRY_MTU: u16 = 1380;
 
 /// MTU of the exit stack. The exit packets are encapsulated in the entry
-/// tunnel, so leave room for the outer IPv4/UDP and WireGuard headers.
+/// tunnel, so leave room for the inner IPv4/UDP and WireGuard headers. It
+/// stays above the IPv6 minimum of 1280, so the exit tunnel carries IPv6.
 pub const DEFAULT_EXIT_MTU: u16 = 1300;
 
 const UDP_BUFFER_SIZE: usize = 256 * 1024;
 const UDP_METADATA_COUNT: usize = 64;
-
-/// A virtual network device that sends/receives through a WireGuard tunnel.
-struct VirtualDevice {
-    rx_queue: VecDeque<BytesMut>,
-    tx_queue: VecDeque<BytesMut>,
-    mtu: usize,
-}
-
-impl VirtualDevice {
-    fn new(mtu: usize) -> Self {
-        Self {
-            rx_queue: VecDeque::new(),
-            tx_queue: VecDeque::new(),
-            mtu,
-        }
-    }
-
-    fn push_rx(&mut self, packet: BytesMut) {
-        self.rx_queue.push_back(packet);
-    }
-
-    fn drain_tx(&mut self) -> Vec<BytesMut> {
-        self.tx_queue.drain(..).collect()
-    }
-}
-
-struct VirtualRxToken {
-    buffer: BytesMut,
-}
-
-impl RxToken for VirtualRxToken {
-    fn consume<R, F>(self, f: F) -> R
-    where
-        F: FnOnce(&[u8]) -> R,
-    {
-        f(&self.buffer)
-    }
-}
-
-struct VirtualTxToken<'a> {
-    tx_queue: &'a mut VecDeque<BytesMut>,
-}
-
-impl<'a> TxToken for VirtualTxToken<'a> {
-    fn consume<R, F>(self, len: usize, f: F) -> R
-    where
-        F: FnOnce(&mut [u8]) -> R,
-    {
-        let mut buffer = BytesMut::zeroed(len);
-        let result = f(&mut buffer);
-        self.tx_queue.push_back(buffer);
-        result
-    }
-
-    fn set_meta(&mut self, _meta: smoltcp::phy::PacketMeta) {}
-}
-
-impl PhyDevice for VirtualDevice {
-    type RxToken<'a> = VirtualRxToken;
-    type TxToken<'a> = VirtualTxToken<'a>;
-
-    fn receive(&mut self, _timestamp: SmolInstant) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
-        if let Some(buffer) = self.rx_queue.pop_front() {
-            Some((
-                VirtualRxToken { buffer },
-                VirtualTxToken {
-                    tx_queue: &mut self.tx_queue,
-                },
-            ))
-        } else {
-            None
-        }
-    }
-
-    fn transmit(&mut self, _timestamp: SmolInstant) -> Option<Self::TxToken<'_>> {
-        Some(VirtualTxToken {
-            tx_queue: &mut self.tx_queue,
-        })
-    }
-
-    fn capabilities(&self) -> DeviceCapabilities {
-        let mut caps = DeviceCapabilities::default();
-        caps.medium = Medium::Ip;
-        caps.max_transmission_unit = self.mtu;
-        caps
-    }
-}
 
 struct UdpInner {
     interface: Interface,
@@ -137,10 +54,9 @@ struct UdpInner {
 
 /// A UDP-only userspace network stack backed by a WireGuard tunnel.
 ///
-/// This is deliberately smaller than `wireguard-netstack`'s TCP stack: multihop
+/// This is deliberately smaller than the TCP stack in `netstack.rs`: multihop
 /// only needs to carry the exit relay's WireGuard datagrams through the entry
-/// tunnel. The browser's TCP connections still use the exit tunnel's normal
-/// `wireguard-netstack` netstack.
+/// tunnel. The browser's TCP connections use the exit tunnel's stack.
 pub struct UdpNetStack {
     inner: Mutex<UdpInner>,
     wg_tx: mpsc::Sender<BytesMut>,
@@ -150,21 +66,18 @@ pub struct UdpNetStack {
 }
 
 impl UdpNetStack {
-    pub fn new(wg: Arc<WireGuardTunnel>, mtu: usize) -> Result<Arc<Self>> {
+    pub fn new(wg: Arc<WgTunnel>, mtu: usize) -> Result<Arc<Self>> {
         let local_ip = wg.tunnel_ip();
         let mut device = VirtualDevice::new(mtu);
-
-        let config = IfaceConfig::new(HardwareAddress::Ip);
-        let mut interface = Interface::new(config, &mut device, SmolInstant::now());
-        interface.update_ip_addrs(|addrs| {
-            addrs
-                .push(IpCidr::new(IpAddress::v4(local_ip.octets()[0], local_ip.octets()[1], local_ip.octets()[2], local_ip.octets()[3]), 32))
-                .expect("failed to add tunnel address");
-        });
-        interface
-            .routes_mut()
-            .add_default_ipv4_route(Ipv4Addr::UNSPECIFIED)
-            .expect("failed to add default route");
+        // The entry stack only carries the exit relay's WireGuard datagrams,
+        // which go to the exit's IPv4 address inside the entry tunnel.
+        let interface = tunnel_interface(
+            &mut device,
+            &TunnelAddrs {
+                ipv4: local_ip,
+                ipv6: None,
+            },
+        );
 
         let rx_buffer = udp::PacketBuffer::new(
             vec![udp::PacketMetadata::EMPTY; UDP_METADATA_COUNT],
@@ -180,12 +93,7 @@ impl UdpNetStack {
         let local_port = 49152 + (rand::random::<u16>() % 16383);
         socket
             .bind(IpListenEndpoint {
-                addr: Some(IpAddress::v4(
-                    local_ip.octets()[0],
-                    local_ip.octets()[1],
-                    local_ip.octets()[2],
-                    local_ip.octets()[3],
-                )),
+                addr: Some(IpAddress::Ipv4(local_ip)),
                 port: local_port,
             })
             .map_err(|error| anyhow!("failed to bind multihop UDP socket: {error}"))?;
@@ -210,48 +118,29 @@ impl UdpNetStack {
         SocketAddr::V4(SocketAddrV4::new(self.local_ip, self.local_port))
     }
 
+    /// Run the interface once. Packets that do not fit the tunnel's channel
+    /// wait in the device's bounded queue (back-pressure, as in the TCP
+    /// stack) instead of being dropped one by one with a log line each.
     fn poll(&self) -> bool {
-        let (poll_result, tx_packets) = {
-            let mut inner = self.inner.lock();
-            let timestamp = SmolInstant::now();
-            let UdpInner {
-                interface,
-                device,
-                sockets,
-            } = &mut *inner;
-            let result = interface.poll(timestamp, device, sockets);
-            (result, device.drain_tx())
-        };
-
-        for packet in tx_packets {
-            match self.wg_tx.try_send(packet) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(packet)) => {
-                    log::warn!(
-                        "multihop entry TX queue full, dropping {} bytes",
-                        packet.len()
-                    );
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => break,
-            }
-        }
-        poll_result != PollResult::None
+        let mut inner = self.inner.lock();
+        let timestamp = SmolInstant::now();
+        let UdpInner {
+            interface,
+            device,
+            sockets,
+        } = &mut *inner;
+        let before = device.flush_tx(&self.wg_tx).unwrap_or(0);
+        let result = interface.poll(timestamp, device, sockets);
+        let after = device.flush_tx(&self.wg_tx).unwrap_or(0);
+        result != PollResult::None || before + after > 0
     }
 
     /// Send one datagram through the entry tunnel.
     pub async fn send_to(&self, data: &[u8], addr: SocketAddr) -> Result<()> {
         let SocketAddr::V4(addr) = addr else {
-            return Err(anyhow!("multihop only supports IPv4"));
+            return Err(anyhow!("the exit relay is reached over IPv4"));
         };
-        let endpoint = IpEndpoint::new(
-            IpAddress::v4(
-                addr.ip().octets()[0],
-                addr.ip().octets()[1],
-                addr.ip().octets()[2],
-                addr.ip().octets()[3],
-            ),
-            addr.port(),
-        );
+        let endpoint = IpEndpoint::new(IpAddress::Ipv4(*addr.ip()), addr.port());
 
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -286,10 +175,9 @@ impl UdpNetStack {
                 let socket = inner.sockets.get_mut::<udp::Socket>(self.handle);
                 if socket.can_recv() {
                     let (size, metadata) = socket.recv_slice(buffer)?;
-                    let IpAddress::Ipv4(ip) = metadata.endpoint.addr;
                     Some((
                         size,
-                        SocketAddr::V4(SocketAddrV4::new(ip, metadata.endpoint.port)),
+                        SocketAddr::new(metadata.endpoint.addr.into(), metadata.endpoint.port),
                     ))
                 } else {
                     None
@@ -325,79 +213,44 @@ impl UdpNetStack {
 /// Entry side of a multihop circuit.
 pub struct EntryTunnel {
     udp: Arc<UdpNetStack>,
+    health: Arc<TunnelHealth>,
     tasks: JoinSet<()>,
-    relay: Option<JoinHandle<()>>,
-    _wg: Arc<WireGuardTunnel>,
+    relay: Option<RelayTask>,
+    _wg: Arc<WgTunnel>,
 }
 
 impl EntryTunnel {
-    pub async fn connect(
-        device: &Device,
-        relay: &RelayInfo,
-        port: u16,
-        mtu: u16,
-        handshake_timeout: Duration,
-        endpoint_override: Option<SocketAddr>,
-    ) -> Result<Self> {
-        Self::connect_with_keys(
-            device,
-            relay,
-            port,
-            mtu,
-            handshake_timeout,
-            None,
-            None,
-            endpoint_override,
-        )
-        .await
-    }
-
+    /// Connect the entry hop through `endpoint` (the relay itself, or the
+    /// loopback relay of an outer transport). `private_key` and `psk`
+    /// override the device key for a quantum-resistant connection; pass
+    /// `None` for a plain one. `timers` replaces the standard WireGuard
+    /// timers of the entry hop (LWO v2).
+    #[allow(clippy::too_many_arguments)]
     pub async fn connect_with_keys(
         device: &Device,
         relay: &RelayInfo,
-        port: u16,
+        endpoint: SocketAddr,
         mtu: u16,
         handshake_timeout: Duration,
         private_key: Option<[u8; 32]>,
         psk: Option<[u8; 32]>,
-        endpoint_override: Option<SocketAddr>,
+        timers: Option<TimerParams>,
+        pin: Option<&PeerPin>,
     ) -> Result<Self> {
-        let mut config = build_config(device, relay, port, private_key, psk, mtu)?;
-        if let Some(endpoint) = endpoint_override {
-            config.peer_endpoint = endpoint;
-        }
-        let wg = WireGuardTunnel::new(config)
+        let config = build_config(device, relay, endpoint, private_key, psk, mtu)?;
+        let wg = WgTunnel::new(config, timers)
             .await
             .context("failed to create entry WireGuard tunnel")?;
+        if let Some(pin) = pin {
+            pin.set(wg.local_addr()?);
+        }
         let incoming_rx = wg
             .take_incoming_receiver()
             .ok_or_else(|| anyhow!("entry WireGuard receiver already taken"))?;
 
+        let health = TunnelHealth::new();
         let mut tasks = JoinSet::new();
-        {
-            let wg = wg.clone();
-            tasks.spawn(async move {
-                if let Err(error) = wg.run_receive_loop().await {
-                    log::error!("entry WireGuard receive loop stopped: {error}");
-                }
-            });
-        }
-        {
-            let wg = wg.clone();
-            tasks.spawn(async move {
-                if let Err(error) = wg.run_send_loop().await {
-                    log::error!("entry WireGuard send loop stopped: {error}");
-                }
-            });
-        }
-        {
-            let wg = wg.clone();
-            tasks.spawn(async move {
-                if let Err(error) = wg.run_timer_loop().await {
-                    log::error!("entry WireGuard timer loop stopped: {error}");
-                }
-            });
-        }
+        spawn_wireguard_loops(&mut tasks, &wg, &health);
 
         wg.initiate_handshake()
             .await
@@ -409,21 +262,22 @@ impl EntryTunnel {
 
         let udp = UdpNetStack::new(wg.clone(), mtu as usize)?;
         log::info!("multihop entry UDP socket {}", udp.local_addr());
-        {
-            let udp = udp.clone();
-            tasks.spawn(async move {
-                udp.run_poll_loop().await;
-            });
-        }
-        {
-            let udp = udp.clone();
-            tasks.spawn(async move {
-                udp.run_rx_loop(incoming_rx).await;
-            });
-        }
+        spawn_watched(
+            &mut tasks,
+            &health,
+            "multihop entry poll loop",
+            udp.clone().run_poll_loop(),
+        );
+        spawn_watched(
+            &mut tasks,
+            &health,
+            "multihop entry receive loop",
+            udp.clone().run_rx_loop(incoming_rx),
+        );
 
         Ok(Self {
             udp,
+            health,
             tasks,
             relay: None,
             _wg: wg,
@@ -432,8 +286,11 @@ impl EntryTunnel {
 
     /// Bind a loopback UDP relay and forward its datagrams through the entry
     /// tunnel to the exit relay. Returns the loopback port that the exit
-    /// tunnel should use as its WireGuard endpoint.
-    pub async fn start_relay(&mut self, exit_endpoint: SocketAddr) -> Result<u16> {
+    /// tunnel should use as its WireGuard endpoint, and the relay's pin: the
+    /// relay serves only the socket set there (the exit tunnel's), and only
+    /// datagrams from `exit_endpoint` inside the entry tunnel are passed
+    /// back.
+    pub async fn start_relay(&mut self, exit_endpoint: SocketAddr) -> Result<(u16, PeerPin)> {
         let socket = UdpSocket::bind(("127.0.0.1", 0))
             .await
             .context("failed to bind multihop relay socket")?;
@@ -443,12 +300,10 @@ impl EntryTunnel {
             .port();
         let socket = Arc::new(socket);
         let udp = self.udp.clone();
+        let pin = PeerPin::default();
+        let exit_client = pin.clone();
 
         let relay = tokio::spawn(async move {
-            // The exit tunnel's local UDP port is learned from the first
-            // handshake packet it sends. That is enough because it is the only
-            // client of this relay.
-            let mut exit_client: Option<SocketAddr> = None;
             let mut from_exit = vec![0u8; 65535];
             let mut from_entry = vec![0u8; 65535];
 
@@ -457,12 +312,18 @@ impl EntryTunnel {
                     result = socket.recv_from(&mut from_exit) => {
                         match result {
                             Ok((size, from)) => {
-                                exit_client = Some(from);
+                                if !exit_client.accepts(from) {
+                                    log::debug!("multihop relay: ignoring a datagram from another local socket");
+                                    continue;
+                                }
                                 if let Err(error) =
                                     udp.send_to(&from_exit[..size], exit_endpoint).await
                                 {
                                     log::error!("multihop relay failed to reach exit: {error:#}");
                                 }
+                            }
+                            Err(error) if crate::transport::is_transient_udp_error(&error) => {
+                                log::debug!("multihop relay: ignoring {error}");
                             }
                             Err(error) => {
                                 log::error!("multihop relay receive failed: {error}");
@@ -472,8 +333,12 @@ impl EntryTunnel {
                     }
                     result = udp.recv_from(&mut from_entry) => {
                         match result {
-                            Ok((size, _from)) => {
-                                if let Some(client) = exit_client {
+                            Ok((size, from)) => {
+                                if from != exit_endpoint {
+                                    log::debug!("multihop relay: ignoring a datagram from {from} inside the entry tunnel");
+                                    continue;
+                                }
+                                if let Some(client) = exit_client.get() {
                                     if let Err(error) = socket.send_to(&from_entry[..size], client).await {
                                         log::error!("multihop relay failed to reply to exit tunnel: {error}");
                                     }
@@ -489,14 +354,25 @@ impl EntryTunnel {
             }
         });
 
-        self.relay = Some(relay);
-        Ok(port)
+        self.relay = Some(RelayTask::new(relay));
+        Ok((port, pin))
+    }
+
+    /// Why the entry hop stopped working, if it did: one of its tasks
+    /// ended, or its relay to the exit stopped.
+    pub fn failure(&self) -> Option<String> {
+        if self.health.is_dead() {
+            return self.health.reason();
+        }
+        if self.relay.as_ref().is_some_and(RelayTask::is_finished) {
+            return Some("the multihop relay to the exit stopped".to_string());
+        }
+        None
     }
 
     pub async fn shutdown(mut self) {
-        if let Some(relay) = self.relay.take() {
-            relay.abort();
-        }
+        self.health.stop();
+        self.relay = None;
         self.tasks.abort_all();
         while self.tasks.join_next().await.is_some() {}
     }
@@ -504,9 +380,8 @@ impl EntryTunnel {
 
 impl Drop for EntryTunnel {
     fn drop(&mut self) {
-        if let Some(relay) = self.relay.take() {
-            relay.abort();
-        }
+        self.health.stop();
+        self.relay = None;
         self.tasks.abort_all();
     }
 }
