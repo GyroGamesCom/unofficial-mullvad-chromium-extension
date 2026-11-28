@@ -124,8 +124,11 @@ impl PeerGuard {
     /// Decide about one connection from the result of [`lookup`].
     ///
     /// - Same user: allowed.
-    /// - Another user, or no such socket: rejected. "Not found" cannot be
-    ///   the browser: its socket exists while it waits for the SOCKS reply.
+    /// - Another user: rejected.
+    /// - No such socket in the table: allowed and counted as a lookup error.
+    ///   Some systems only show a process its own sockets, so "not found"
+    ///   says nothing about who connected; refusing it would cut the user's
+    ///   own browser off.
     /// - The lookup failed (for example out of file descriptors): allowed,
     ///   counted, and reported once. A failing lookup must not take the
     ///   user's browser offline; the self-test has already shown that the
@@ -136,6 +139,14 @@ impl PeerGuard {
         }
         match lookup {
             Ok(Owner::SameUser) => Verdict::Allow,
+            Ok(Owner::NotFound) => {
+                if self.lookup_errors.fetch_add(1, Ordering::Relaxed) == 0 {
+                    let error = "the connecting socket is not visible in the TCP table".to_string();
+                    log::warn!("could not check the owner of a SOCKS5 connection: {error}");
+                    *self.last_error.lock() = Some(error);
+                }
+                Verdict::Allow
+            }
             Ok(owner) => {
                 if self.rejected.fetch_add(1, Ordering::Relaxed) == 0 {
                     log::warn!(
@@ -693,13 +704,14 @@ mod tests {
         let guard = PeerGuard::from_self_test(Ok(()));
         assert_eq!(guard.decide(Ok(Owner::SameUser)), Verdict::Allow);
         assert_eq!(guard.decide(Ok(Owner::OtherUser)), Verdict::Reject);
-        assert_eq!(guard.decide(Ok(Owner::NotFound)), Verdict::Reject);
         assert_eq!(guard.decide(Err("EMFILE".into())), Verdict::Allow);
         assert_eq!(guard.decide(Err("again".into())), Verdict::Allow);
+        // A socket the table does not show must not lock the browser out.
+        assert_eq!(guard.decide(Ok(Owner::NotFound)), Verdict::Allow);
         let status = guard.status();
         assert_eq!(status["mode"], "same-user");
-        assert_eq!(status["rejected"], 2);
-        assert_eq!(status["lookup_errors"], 2);
+        assert_eq!(status["rejected"], 1);
+        assert_eq!(status["lookup_errors"], 3);
         assert_eq!(
             status["last_lookup_error"], "EMFILE",
             "the first error is kept"
