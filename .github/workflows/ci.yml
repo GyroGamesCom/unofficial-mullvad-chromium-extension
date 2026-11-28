@@ -141,10 +141,10 @@ jobs:
           # started. The stand-in is outside $fake/bin, so it is never
           # started as the browser command.
           mkdir -p "$fake/standin"
-          cp /usr/bin/sleep "$fake/standin/brave"
-          # Started under the name "sleep": where sleep is a multi-call
-          # binary it picks its program by that name, not by the file name.
-          (exec -a sleep "$fake/standin/brave" 300) & standin=$!
+          # A copy of dash, not of sleep: where coreutils is one multi-call
+          # binary, a copy named "brave" refuses to run.
+          cp "$(command -v dash)" "$fake/standin/brave"
+          "$fake/standin/brave" -c 'while :; do sleep 300; done' & standin=$!
           ln -s "$(hostname)-$standin" "$lock"
           if run_wrapper > "$fake/running.txt" 2>&1; then exit 1; fi
           cat "$fake/running.txt"
