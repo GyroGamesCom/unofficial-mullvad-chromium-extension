@@ -227,6 +227,17 @@ for (const name of ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"
   });
 }
 
+// Pin the time zone the popup reads (the "Browser time zone" line), so the
+// preview looks the same on every machine.
+const resolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+Intl.DateTimeFormat.prototype.resolvedOptions = function () {
+  const options = resolvedOptions.call(this);
+  // Only the pinned default zone is replaced; an explicit zone stays.
+  return options.timeZone === PREVIEW_TIME_ZONE && scenario.timeZone
+    ? { ...options, timeZone: scenario.timeZone }
+    : options;
+};
+
 Object.defineProperty(window, "chrome", {
   value: fakeChrome,
   configurable: true,

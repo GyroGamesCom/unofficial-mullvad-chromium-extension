@@ -2,6 +2,7 @@
 # Per-user installer for the Linux release (POSIX sh, no root).
 #
 #   install.sh [--yes] [--browsers LIST] [--no-open] [--no-wait]
+#              [--utc-launcher]
 #
 #   --yes            no questions: set up every browser found
 #   --browsers LIST  only these browsers, comma-separated keys:
@@ -10,6 +11,11 @@
 #   --no-open        do not start a browser or file manager, do not use the
 #                    clipboard
 #   --no-wait        do not wait for the extension to reach the helper
+#   --utc-launcher   also add a "<Browser> (UTC)" entry to the application
+#                    menu for each chosen browser: it starts the browser with
+#                    the time zone UTC (TZ=UTC), so websites see UTC. Without
+#                    this option the installer asks; with --yes it adds none.
+#                    Launchers that already exist are always updated.
 #
 # Without a terminal on standard input (scripts, CI) it behaves as with
 # --yes --no-open --no-wait.
@@ -57,6 +63,7 @@ ASSUME_YES=0
 NO_OPEN=0
 NO_WAIT=0
 ONLY_BROWSERS=""
+UTC_LAUNCHER=0
 INTERACTIVE=0
 
 if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then
@@ -86,7 +93,8 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || fail "--extension-dir needs a path"
       EXT_SRC="$(cd "$2" && pwd)"; EXT_DIR="$EXT_SRC"; COPY_EXTENSION=0; shift 2 ;;
     --import-script) [ $# -ge 2 ] || fail "--import-script needs a path"; IMPORT_SRC="$2"; shift 2 ;;
-    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
+    --utc-launcher) UTC_LAUNCHER=1; shift ;;
+    -h|--help) sed -n '2,44p' "$0"; exit 0 ;;
     *) fail "Unknown option: $1 (see --help)" ;;
   esac
 done
@@ -247,6 +255,17 @@ else
 fi
 CHOSEN_COUNT="$(printf '%s' "$CHOSEN" | grep -c . || true)"
 
+if [ "$INTERACTIVE" -eq 1 ] && [ "$UTC_LAUNCHER" -eq 0 ]; then
+  say ""
+  say "Websites can read your time zone; with this launcher they see UTC. It only"
+  say "works when the browser is started through it."
+  printf 'Also add a launcher that starts the browser with the time zone UTC?\n'
+  ask 'Type y for yes, or just press Enter for no: '
+  case "$answer" in
+    y|Y|yes|Yes|YES) UTC_LAUNCHER=1 ;;
+  esac
+fi
+
 # Derive the fixed extension ID from the public key in manifest.json:
 # the first 16 bytes of SHA-256(DER key), hex digits mapped 0-f -> a-p.
 MANIFEST_KEY="$(sed -n 's/.*"key"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$EXT_SRC/manifest.json" | head -n 1)"
@@ -312,11 +331,163 @@ done <<EOF
 $CHOSEN
 EOF
 
+# ---------------------------------------------------------------------------
+# UTC launchers: a wrapper script plus a desktop entry per browser
+# ---------------------------------------------------------------------------
+# The wrapper starts the browser with TZ=UTC, so pages and workers see the
+# time zone UTC. The variable only reaches a new browser process: when the
+# browser already runs on that user data directory, the wrapper refuses and
+# says so. New launchers are only created on request; existing ones are
+# rewritten so updates reach them.
+APPLICATIONS_DIR="$DATA_HOME/applications"
+wrapper_path() { printf '%s/launch-utc-%s.sh' "$INSTALL_DIR" "$1"; }
+desktop_path() { printf '%s/mullvad-browser-vpn-utc-%s.desktop' "$APPLICATIONS_DIR" "$1"; }
+
+# Single-quote a value for sh.
+sh_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# A path as one quoted Exec argument (Desktop Entry Specification): inside
+# double quotes, " ` $ and \ get a backslash; the string-value escaping of
+# the file doubles every backslash; % is written %%.
+desktop_exec_quote() {
+  printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')"
+}
+
+desktop_icon() {
+  case "$1" in
+    chrome) printf 'google-chrome' ;;
+    chrome-beta) printf 'google-chrome-beta' ;;
+    chrome-dev) printf 'google-chrome-unstable' ;;
+    brave) printf 'brave-browser' ;;
+    brave-beta) printf 'brave-browser-beta' ;;
+    brave-nightly) printf 'brave-browser-nightly' ;;
+    edge) printf 'microsoft-edge' ;;
+    edge-beta) printf 'microsoft-edge-beta' ;;
+    edge-dev) printf 'microsoft-edge-dev' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# The wrapper script. $1 display name, $2 commands to start the browser,
+# $3 user data directory relative to the config home.
+write_wrapper() {
+  printf '#!/bin/sh\n'
+  printf '# Starts %s with the time zone UTC (TZ=UTC), so websites see UTC.\n' "$1"
+  printf '# Written by the Unofficial Mullvad Chromium Extension installer, which\n'
+  printf '# rewrites it on every run; uninstall.sh removes it.\n'
+  printf 'NAME=%s\n' "$(sh_quote "$1")"
+  printf 'COMMANDS=%s\n' "$(sh_quote "$2")"
+  printf 'DATA_REL=%s\n' "$(sh_quote "$3")"
+  cat <<'EOF'
+
+# The user data directory to check: the browser's default, or the one given
+# with --user-data-dir=DIR.
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+case "$config_home" in /*) ;; *) config_home="$HOME/.config" ;; esac
+dir="$config_home/$DATA_REL"
+for arg in "$@"; do
+  case "$arg" in
+    --user-data-dir=*) dir="${arg#--user-data-dir=}" ;;
+  esac
+done
+
+# Message on standard error and, when that is not a terminal (started from
+# the application menu), in a notification or dialog if a tool for it is
+# installed. MULLVAD_UTC_LAUNCHER_QUIET=1 (for scripts) keeps it on stderr.
+report() {
+  printf '%s\n' "$1" >&2
+  [ "${MULLVAD_UTC_LAUNCHER_QUIET:-0}" = "1" ] && return 0
+  [ -t 2 ] && return 0
+  title="$NAME (UTC)"
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send --icon=dialog-warning "$title" "$1" >/dev/null 2>&1 || true
+  elif command -v zenity >/dev/null 2>&1; then
+    zenity --error --no-markup --title="$title" --text="$1" >/dev/null 2>&1 || true
+  elif command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "$title" --error "$1" >/dev/null 2>&1 || true
+  elif command -v xmessage >/dev/null 2>&1; then
+    xmessage -center "$1" >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
+# Chromium keeps the symlink SingletonLock -> <hostname>-<pid> in the user
+# data directory while it runs. It can stay behind after a crash, and after a
+# reboot its pid can belong to another program, so the pid must be alive and
+# belong to a browser. When the executable cannot be read (no /proc), the
+# process counts as the browser.
+running() {
+  target="$(readlink "$1/SingletonLock" 2>/dev/null)" || return 1
+  pid="${target##*-}"
+  host="${target%-*}"
+  case "$pid" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  [ "$host" = "$(uname -n)" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
+  case "$exe" in
+    '' | *brave* | *msedge* | *microsoft-edge* | *vivaldi* | *opera* | *chromium* | *chrome*) return 0 ;;
+  esac
+  return 1
+}
+
+if running "$dir"; then
+  report "$NAME is already running, so it would keep its current time zone. Quit $NAME completely (also from the system tray, if it keeps running in the background), then start \"$NAME (UTC)\" again."
+  exit 1
+fi
+
+for cmd in $COMMANDS; do
+  if command -v "$cmd" >/dev/null 2>&1; then
+    exec env TZ=UTC "$cmd" "$@"
+  fi
+done
+report "$NAME was not found (looked for: $COMMANDS). Is it still installed?"
+exit 127
+EOF
+}
+
+LAUNCHERS=""
+while IFS='|' read -r key name dir cmds page; do
+  [ -n "$key" ] || continue
+  wrapper="$(wrapper_path "$key")"
+  desktop="$(desktop_path "$key")"
+  if [ "$UTC_LAUNCHER" -eq 1 ] || [ -e "$desktop" ] || [ -e "$wrapper" ]; then
+    write_wrapper "$name" "$cmds" "${dir#"$CONFIG_HOME"/}" > "$wrapper.new"
+    chmod 700 "$wrapper.new"
+    mv -f "$wrapper.new" "$wrapper"
+    umask 022
+    mkdir -p "$APPLICATIONS_DIR"
+    cat > "$desktop.new" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name (UTC)
+Comment=Start $name with the time zone UTC
+Exec=$(desktop_exec_quote "$wrapper") %U
+Icon=$(desktop_icon "$key")
+Terminal=false
+Categories=Network;WebBrowser;
+StartupNotify=true
+EOF
+    chmod 644 "$desktop.new"
+    mv -f "$desktop.new" "$desktop"
+    umask 077
+    LAUNCHERS="$LAUNCHERS$name (UTC): $desktop$NL"
+  fi
+done <<EOF
+$CHOSEN
+EOF
+
 if [ "$UPDATE" -eq 1 ]; then heading "${GREEN}Updated${RESET}"; else heading "${GREEN}Installed${RESET}"; fi
 say "  helper:       $INSTALL_DIR/mullvad-browser-host"
 say "  extension:    $EXT_DIR"
 say "  extension ID: $EXT_ID"
 say "  set up for:   $names"
+while IFS= read -r launcher; do
+  if [ -n "$launcher" ]; then say "  UTC launcher: $launcher"; fi
+done <<EOF
+$LAUNCHERS
+EOF
 
 # ---------------------------------------------------------------------------
 # Help with "Load unpacked"
@@ -525,3 +696,8 @@ say "    the extension's Diagnostics show which one is used."
 say "  - For DNS content blockers, turn off the browser's Secure DNS."
 say "  - Run install.sh again to update; uninstall.sh removes it (add --purge to"
 say "    remove account state and keys)."
+if [ -n "$LAUNCHERS" ]; then
+  say "  - The UTC launcher only works when the browser is not already running: quit"
+  say "    it completely first. The extension's settings show a \"Browser time"
+  say "    zone\" line to check the result."
+fi

@@ -14,6 +14,8 @@
 //   currentUrl    URL of the "active tab" (null: no site box)
 //   helperMissing true: the helper does not answer (ping, sync, diagnose)
 //   progressAgeMs for a connecting state: how long the attempt has run
+//   timeZone      the time zone the popup sees (Intl), so the preview does
+//                 not depend on the machine's zone
 
 export const EXIT_IPV4 = "203.0.113.42";
 export const EXIT_IPV6 = "2001:db8::42";
@@ -172,6 +174,7 @@ export const BASE = {
   currentUrl: "https://www.example.com/",
   helperMissing: false,
   progressAgeMs: 0,
+  timeZone: "UTC",
 };
 
 export const SCENARIOS = {

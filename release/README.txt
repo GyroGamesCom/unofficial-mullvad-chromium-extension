@@ -126,6 +126,29 @@ GOOD TO KNOW
   https://github.com/GyroGamesCom/unofficial-mullvad-chromium-extension
 
 
+OPTIONAL: UTC TIME ZONE LAUNCHER
+--------------------------------
+Websites can read your computer's time zone, even through the VPN. The
+installer can add a launcher that starts your browser with the time zone
+UTC, so websites see UTC instead. To get it, answer y when the installer
+asks, or run it with --utc-launcher. It is added for each browser you set
+up, named after it, for example "Brave (UTC)":
+  Mac:     in the Applications folder in your home folder. You can drag it
+           to the Dock.
+  Linux:   in your application menu.
+There is no launcher for Windows.
+
+It only works when the browser is not already running: quit the browser
+completely first (Mac: Cmd+Q; Linux: also from the system tray, if it keeps
+running in the background), then start it with the launcher. If the browser
+is still running, the launcher says so and does nothing. To check the
+result, open the extension's settings: the "Browser time zone" line should
+show UTC. Running the installer again updates the launcher.
+Checked with Brave and Edge on a Mac and with Chromium, Brave, Chrome and
+Edge on Linux. Other browsers use the same Chromium code but were not
+checked, so look at the "Browser time zone" line.
+
+
 PRIVACY
 -------
 - Your account number and keys are kept in your system's password store
@@ -147,8 +170,9 @@ before removing anything:
   Linux:    sh uninstall.sh
   Windows:  double-click uninstall.cmd
 
-This removes the helper, the installed extension and its browser
-registration, but keeps your login. To remove your login and keys as well:
+This removes the helper, the installed extension, its browser registration
+and the UTC launchers, but keeps your login. To remove your login and keys
+as well:
   Mac:      bash uninstall.command --purge
   Linux:    sh uninstall.sh --purge
   Windows:  uninstall.cmd /purge

@@ -30,6 +30,7 @@ import {
   profileLabel,
   siteScope,
   splitHint,
+  timeZoneLine,
 } from "./format.js";
 import { send } from "./rpc.js";
 import {
@@ -307,6 +308,16 @@ function applySettingsToUi() {
 
   $("splitHint").textContent = splitHint(settings);
   renderFingerprint();
+  $("timeZoneInfo").textContent = timeZoneLine(browserTimeZone());
+}
+
+/** The time zone this browser reports to pages, or null when unknown. */
+function browserTimeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
 }
 
 /** A time zone name in the form this browser reports it, or null. */

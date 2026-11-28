@@ -3,8 +3,9 @@
 #
 #   uninstall.command [--purge] [--yes]
 #
-#   (default)  remove the helper, the extension copy and every native
-#              messaging registration; keep account state and device keys
+#   (default)  remove the helper, the extension copy, every native
+#              messaging registration and the UTC launchers in
+#              ~/Applications; keep account state and device keys
 #   --purge    also remove account state and device keys (files and
 #              Keychain entries)
 #   --yes      do not ask for confirmation (also when not run from a
@@ -13,6 +14,10 @@ set -euo pipefail
 
 INSTALL_ROOT="$HOME/Library/Application Support/MullvadBrowserVPN"
 HOST_NAME="net.mullvad.browser_vpn"
+# install.command --utc-launcher: ~/Applications/<name> (UTC).app, marked by
+# this bundle identifier prefix.
+LAUNCHER_DIR="$HOME/Applications"
+LAUNCHER_ID_PREFIX="$HOST_NAME.utc-launcher."
 KEYCHAIN_SERVICE="MullvadBrowserVPN"
 PURGE=0
 ASSUME_YES=0
@@ -67,13 +72,38 @@ else
   say "The helper is not registered for any browser."
 fi
 [ -d "$INSTALL_ROOT/native" ] && say "Installed in: $INSTALL_ROOT"
+
+# True when $1 is a UTC launcher bundle written by install.command.
+is_our_launcher() {
+  [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/Contents/Info.plist" ] \
+    && grep -qF "<string>$LAUNCHER_ID_PREFIX" "$1/Contents/Info.plist"
+}
+launchers=""
+foreign=""
+while IFS='|' read -r name _; do
+  launcher="$LAUNCHER_DIR/$name (UTC).app"
+  if is_our_launcher "$launcher"; then
+    launchers="$launchers    - $launcher"$'\n'
+  elif [ -e "$launcher" ] || [ -L "$launcher" ]; then
+    foreign="$foreign    - $launcher"$'\n'
+  fi
+done < <(browser_table)
+if [ -n "$launchers" ]; then
+  say "UTC launchers:"
+  printf '%s' "$launchers"
+fi
+if [ -n "$foreign" ]; then
+  say "Left alone (same name, but not created by the installer):"
+  printf '%s' "$foreign"
+fi
 say ""
 if [ "$PURGE" -eq 1 ]; then
-  say "This removes the helper, the installed extension, the registrations, your"
-  say "login and the device keys (files and Keychain entries)."
+  say "This removes the helper, the installed extension, the registrations, the"
+  say "UTC launchers, your login and the device keys (files and Keychain entries)."
 else
-  say "This removes the helper, the installed extension and the registrations."
-  say "Your login and device keys are kept (add --purge to remove them too)."
+  say "This removes the helper, the installed extension, the registrations and the"
+  say "UTC launchers. Your login and device keys are kept (add --purge to remove"
+  say "them too)."
 fi
 if [ "$INTERACTIVE" -eq 1 ]; then
   printf 'Continue? Type y and press Enter: '
@@ -88,6 +118,14 @@ while IFS='|' read -r _ dir; do
   rm -f "$dir/NativeMessagingHosts/$HOST_NAME.json"
   # Remove the directory only if this left it empty.
   rmdir "$dir/NativeMessagingHosts" 2>/dev/null || true
+done < <(browser_table)
+
+# Only bundles written by install.command; ~/Applications itself stays.
+while IFS='|' read -r name _; do
+  launcher="$LAUNCHER_DIR/$name (UTC).app"
+  if is_our_launcher "$launcher"; then
+    rm -rf "$launcher"
+  fi
 done < <(browser_table)
 
 # The account number, access token and WireGuard keys are kept in the macOS

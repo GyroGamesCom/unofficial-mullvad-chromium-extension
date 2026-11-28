@@ -99,6 +99,16 @@ clipboard alone, `--no-wait` does not wait for the extension. To set up only
 some browsers, add `--browsers brave,edge` (Windows: `-Browsers brave,edge`);
 `--help` lists the keys.
 
+Optional, macOS and Linux only: `--utc-launcher` also adds a launcher per
+chosen browser that starts it with the time zone UTC (`TZ=UTC`), so websites
+see UTC. Add it only if the person asks for it; with `--yes` and without
+this option no launcher is created (launchers that already exist are
+updated). On macOS it is `~/Applications/<browser> (UTC).app`, on Linux a
+`mullvad-browser-vpn-utc-<key>.desktop` entry in
+`~/.local/share/applications` plus a script in the helper folder. It only
+works when the browser is not already running. The uninstallers remove the
+launchers. There is no launcher for Windows.
+
 ```bash
 # macOS
 bash "$HOME/Downloads/mullvad-release/MullvadBrowserVPN-<version>-macos/install.command" --yes --no-open --no-wait
