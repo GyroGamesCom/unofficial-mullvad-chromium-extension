@@ -61,7 +61,7 @@ INTERACTIVE=0
 
 if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then
   ESC="$(printf '\033')"
-  BOLD="$ESC[1m"; GREEN="$ESC[32m"; RED="$ESC[31m"; RESET="$ESC[0m"
+  BOLD="${ESC}[1m"; GREEN="${ESC}[32m"; RED="${ESC}[31m"; RESET="${ESC}[0m"
 else
   BOLD=""; GREEN=""; RED=""; RESET=""
 fi

@@ -34,6 +34,14 @@ jobs:
         with:
           persist-credentials: false
 
+      # One of Mullvad's git dependencies has paths longer than 260
+      # characters; cargo's built-in git client cannot check them out.
+      - name: Allow long paths in git dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.longpaths true
+          echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
+
       # talpid-tunnel-config-client generates gRPC types with protoc. A
       # pinned release, checked against its SHA-256, on every runner.
       - name: Install protoc

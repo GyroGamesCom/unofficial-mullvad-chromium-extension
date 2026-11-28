@@ -147,6 +147,14 @@ jobs:
       - name: Timestamps from the commit
         run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
 
+      # One of Mullvad's git dependencies has paths longer than 260
+      # characters; cargo's built-in git client cannot check them out.
+      - name: Allow long paths in git dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.longpaths true
+          echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
+
       - name: Install protoc
         run: echo "PROTOC=$(bash scripts/ci/install-protoc.sh "$RUNNER_TEMP/protoc")" >> "$GITHUB_ENV"
 
