@@ -2201,6 +2201,9 @@ async fn write_message_to<W: AsyncWrite + Unpin>(
 
 #[tokio::main]
 async fn main() {
+    // The peer check's start-up self-test runs this executable as a probe
+    // that only connects to a loopback port (see peercred.rs).
+    peercred::run_probe_if_requested();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     // Used by the uninstaller. The browser starts the host with the caller's
     // origin as its argument, never with this flag.
@@ -2240,6 +2243,11 @@ async fn main() {
         state::record_extension_seen(&state::base_dir(), origin);
     }
     log::info!("Rust native host started ({HOST_VERSION})");
+    // Run the peer check's self-test now, off the runtime, rather than when
+    // the first tunnel or `diagnose` needs it.
+    std::thread::spawn(|| {
+        peercred::PeerGuard::global();
+    });
     run_host().await;
     log::info!("Rust native host stopped");
 }

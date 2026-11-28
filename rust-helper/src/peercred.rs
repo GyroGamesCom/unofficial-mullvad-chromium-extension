@@ -13,24 +13,31 @@
 //! - **Linux**: `/proc/net/tcp` and `/proc/net/tcp6` (the `uid` column of
 //!   the client socket's row). Addresses are printed as native-endian
 //!   32-bit words, ports as host-order numbers.
-//! - **macOS**: the `net.inet.tcp.pcblist_n` sysctl that `netstat` reads
-//!   (`xinpcb_n` + `xsocket_n` records, `so_uid` of the client socket).
+//! - **macOS**: libproc. The `net.inet.tcp.pcblist_n` sysctl that
+//!   `netstat` reads shows an unentitled process only its own sockets, so
+//!   the helper looks through the socket descriptors of this user's
+//!   processes instead (see `platform` below).
 //! - **Windows**: `GetExtendedTcpTable(TCP_TABLE_OWNER_PID_ALL)` gives the
 //!   client socket's owning process; its token user is compared with this
 //!   process's token user (`EqualSid`).
 //!
-//! Every lookup reads the current table; nothing is cached, so nothing can
-//! go stale. The mechanism is checked once per process with a connection to
-//! a throwaway listener of its own ([`PeerGuard::global`]): if that does not
-//! find this process's own socket as belonging to this user, the mechanism
-//! is considered broken and the proxy stays open to every local process,
-//! reported through `diagnose`, rather than taking the browser offline.
+//! Every lookup reads the current tables; nothing is cached but a guess of
+//! which process to look at first. The mechanism is checked once per
+//! process ([`PeerGuard::global`]): a short-lived child process (this
+//! executable, see [`run_probe_if_requested`]) connects to a throwaway
+//! listener, and the lookup must find that socket, owned by *another*
+//! process, as this user's. If it does not, the mechanism is considered
+//! broken, the per-connection lookup is skipped and the proxy stays open
+//! to every local process, reported through `diagnose`, rather than taking
+//! the browser offline.
 
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// What a lookup found for the client socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +54,7 @@ pub enum Owner {
 pub const MECHANISM: &str = if cfg!(target_os = "linux") {
     "proc-net-tcp"
 } else if cfg!(target_os = "macos") {
-    "sysctl-pcblist_n"
+    "libproc-socket-fds"
 } else if cfg!(windows) {
     "tcp-table-owner-pid"
 } else {
@@ -125,10 +132,9 @@ impl PeerGuard {
     ///
     /// - Same user: allowed.
     /// - Another user: rejected.
-    /// - No such socket in the table: allowed and counted as a lookup error.
-    ///   Some systems only show a process its own sockets, so "not found"
-    ///   says nothing about who connected; refusing it would cut the user's
-    ///   own browser off.
+    /// - No such socket (usually: the client has already closed it): allowed
+    ///   and counted as a lookup error. Refusing it would gain nothing, and
+    ///   a table that hid sockets would cut the user's own browser off.
     /// - The lookup failed (for example out of file descriptors): allowed,
     ///   counted, and reported once. A failing lookup must not take the
     ///   user's browser offline; the self-test has already shown that the
@@ -141,7 +147,8 @@ impl PeerGuard {
             Ok(Owner::SameUser) => Verdict::Allow,
             Ok(Owner::NotFound) => {
                 if self.lookup_errors.fetch_add(1, Ordering::Relaxed) == 0 {
-                    let error = "the connecting socket is not visible in the TCP table".to_string();
+                    let error =
+                        "the connecting socket was not found (closed by its client?)".to_string();
                     log::warn!("could not check the owner of a SOCKS5 connection: {error}");
                     *self.last_error.lock() = Some(error);
                 }
@@ -192,35 +199,157 @@ impl PeerGuard {
     }
 }
 
-/// Connect to a listener of our own and check that the lookup finds the
-/// client socket as ours, over IPv4 (the proxy's family) and, where the
-/// machine has it, IPv6.
-fn self_test() -> Result<(), String> {
-    use std::net::{TcpListener, TcpStream};
-    let check = |bind: &str| -> Result<(), String> {
-        let listener = match TcpListener::bind(bind) {
-            Ok(listener) => listener,
-            // No IPv6 loopback: nothing to test for that family.
-            Err(_) if bind.starts_with('[') => return Ok(()),
-            Err(error) => return Err(format!("self-test listener: {error}")),
-        };
+/// The environment variable that turns this executable into the
+/// self-test's probe: it holds the loopback address to connect to.
+pub const PROBE_ENV: &str = "MULLVAD_BROWSER_PEER_PROBE";
+
+/// How long the self-test waits for its probe to connect.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// If this process was started as the self-test's probe, connect to the
+/// given loopback address, hold the connection until stdin closes (the
+/// parent closes it, or exits) and exit. Returns at once otherwise. Call
+/// it first thing in `main`, before anything else touches stdin/stdout.
+pub fn run_probe_if_requested() {
+    let Some(target) = std::env::var_os(PROBE_ENV) else {
+        return;
+    };
+    let target = target
+        .to_str()
+        .and_then(|text| text.parse::<SocketAddr>().ok());
+    let Some(target) = target.filter(|address| address.ip().is_loopback()) else {
+        std::process::exit(2);
+    };
+    let Ok(stream) = TcpStream::connect_timeout(&target, PROBE_TIMEOUT) else {
+        std::process::exit(3);
+    };
+    // Never outlive the self-test by much, whatever happens to stdin.
+    std::thread::spawn(|| {
+        std::thread::sleep(PROBE_TIMEOUT * 3);
+        std::process::exit(4);
+    });
+    let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut Vec::new());
+    drop(stream);
+    std::process::exit(0);
+}
+
+/// Start this executable as a probe that connects to `address`.
+fn spawn_probe(address: SocketAddr) -> Result<Child, String> {
+    let exe = std::env::current_exe().map_err(|error| format!("self-test: {error}"))?;
+    let mut command = Command::new(exe);
+    // Under `cargo test` the executable is the test binary: run only the
+    // test that hands over to the probe.
+    if cfg!(test) {
+        command.args(["peer_probe_child", "--nocapture", "--test-threads=1"]);
+    }
+    command
+        .env(PROBE_ENV, address.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW
+        command.creation_flags(0x0800_0000);
+    }
+    command
+        .spawn()
+        .map_err(|error| format!("self-test: could not start the probe: {error}"))
+}
+
+/// A connection from a child process to a listener of ours: the child, our
+/// side of the connection and the child's address. Dropping the child's
+/// stdin (or the `Probe`) lets it exit.
+struct Probe {
+    child: Child,
+    _server: TcpStream,
+    listener: SocketAddr,
+    peer: SocketAddr,
+}
+
+impl Probe {
+    fn start() -> Result<Self, String> {
+        let listener =
+            TcpListener::bind("127.0.0.1:0").map_err(|error| format!("self-test: {error}"))?;
         let address = listener
             .local_addr()
-            .map_err(|error| format!("self-test listener: {error}"))?;
-        let _client =
-            TcpStream::connect(address).map_err(|error| format!("self-test connect: {error}"))?;
-        let (_server, peer) = listener
-            .accept()
-            .map_err(|error| format!("self-test accept: {error}"))?;
-        match lookup(address, peer)? {
-            Owner::SameUser => Ok(()),
-            other => Err(format!(
-                "the self-test did not find its own connection ({other:?})"
-            )),
+            .map_err(|error| format!("self-test: {error}"))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|error| format!("self-test: {error}"))?;
+        let mut child = spawn_probe(address)?;
+        let started = Instant::now();
+        let accepted = loop {
+            match listener.accept() {
+                Ok(accepted) => break Ok(accepted),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => break Err(format!("self-test accept: {error}")),
+            }
+            if let Ok(Some(status)) = child.try_wait() {
+                break Err(format!("self-test: the probe exited early ({status})"));
+            }
+            if started.elapsed() > PROBE_TIMEOUT {
+                break Err("self-test: the probe did not connect in time".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        match accepted {
+            Ok((server, peer)) => Ok(Self {
+                child,
+                _server: server,
+                listener: address,
+                peer,
+            }),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
         }
-    };
-    check("127.0.0.1:0")?;
-    check("[::1]:0")
+    }
+
+    /// Let the child exit and reap it.
+    fn finish(mut self) {
+        drop(self.child.stdin.take());
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(5) {
+                if let Ok(Some(_)) = self.child.try_wait() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        // Only reached when `finish` was not called (a panic in a test).
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Check that the lookup attributes a socket held by *another* process (a
+/// child of this one) to this user. A lookup that only ever finds this
+/// process's own sockets proves nothing: macOS, for one, shows a process
+/// its own sockets in tables that hide everybody else's.
+fn self_test() -> Result<(), String> {
+    let probe = Probe::start()?;
+    let result = lookup(probe.listener, probe.peer);
+    probe.finish();
+    match result? {
+        Owner::SameUser => Ok(()),
+        other => Err(format!(
+            "the self-test did not find a child process's connection as this user's ({other:?})"
+        )),
+    }
 }
 
 /// Whether two addresses are the same, treating an IPv4-mapped IPv6
@@ -309,188 +438,315 @@ mod platform {
 }
 
 // ---------------------------------------------------------------------------
-// macOS: sysctl net.inet.tcp.pcblist_n
+// macOS: libproc, the socket descriptors of this user's processes
 // ---------------------------------------------------------------------------
 
-/// Record kinds and layouts of `net.inet.tcp.pcblist_n` (xnu,
-/// `bsd/netinet/in_pcb.h` and `bsd/sys/socketvar.h`, `#pragma pack(4)`).
-/// The buffer is an `xinpgen` header followed by records, each starting
-/// with its `u32` length and `u32` kind and padded to 8 bytes; a trailing
-/// `xinpgen` ends it. Each PCB contributes an `xinpcb_n`, an `xsocket_n`
-/// and further records, `xinpcb_n` first.
+/// `struct socket_fdinfo` of `<sys/proc_info.h>` (`PROC_PIDFDSOCKETINFO`),
+/// the fields of a TCP socket. Offsets checked against the SDK headers
+/// (arm64 and x86_64 have the same layout).
 #[cfg(any(target_os = "macos", test))]
-mod pcblist {
+mod fdinfo {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-    pub const XSO_SOCKET: u32 = 0x001;
-    pub const XSO_INPCB: u32 = 0x010;
-    /// `sizeof(struct xinpgen)`.
-    pub const XINPGEN_LEN: usize = 24;
+    /// `PROC_PIDFDSOCKETINFO_SIZE`.
+    pub const SIZE: usize = 792;
+    /// `psi.soi_kind`; `SOCKINFO_TCP` is 2.
+    pub const SOI_KIND: usize = 256;
+    pub const SOCKINFO_TCP: i32 = 2;
+    // `psi.soi_proto.pri_tcp.tcpsi_ini` (`struct in_sockinfo`) and
+    // `tcpsi_state`.
+    pub const INSI_FPORT: usize = 264;
+    pub const INSI_LPORT: usize = 268;
+    pub const INSI_VFLAG: usize = 288;
+    pub const INSI_FADDR: usize = 296;
+    pub const INSI_LADDR: usize = 312;
+    pub const TCPSI_STATE: usize = 344;
+    pub const INI_IPV4: u8 = 0x1;
+    pub const INI_IPV6: u8 = 0x2;
+    /// `TSI_S_ESTABLISHED`.
+    pub const ESTABLISHED: i32 = 4;
 
-    // struct xinpcb_n
-    pub const INP_FPORT: usize = 16;
-    pub const INP_LPORT: usize = 18;
-    pub const INP_VFLAG: usize = 44;
-    pub const INP_FADDR: usize = 48;
-    pub const INP_LADDR: usize = 64;
-    pub const INPCB_MIN_LEN: usize = INP_LADDR + 16;
-    pub const INP_IPV4: u8 = 0x1;
-    pub const INP_IPV6: u8 = 0x2;
+    /// A TCP socket: local and foreign address and the TCP state.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct TcpSocket {
+        pub local: SocketAddr,
+        pub foreign: SocketAddr,
+        pub state: i32,
+    }
 
-    // struct xsocket_n
-    pub const SO_UID: usize = 64;
-    pub const XSOCKET_MIN_LEN: usize = SO_UID + 4;
-
-    fn u32_at(buffer: &[u8], offset: usize) -> Option<u32> {
-        Some(u32::from_ne_bytes(
+    fn i32_at(buffer: &[u8], offset: usize) -> Option<i32> {
+        Some(i32::from_ne_bytes(
             buffer.get(offset..offset + 4)?.try_into().ok()?,
         ))
     }
 
+    /// `insi_lport`/`insi_fport` are `int`s holding the network-order port.
     fn port_at(buffer: &[u8], offset: usize) -> Option<u16> {
-        // Network byte order, as in the kernel.
-        Some(u16::from_be_bytes(
-            buffer.get(offset..offset + 2)?.try_into().ok()?,
-        ))
+        Some(u16::from_be(i32_at(buffer, offset)? as u16))
     }
 
-    fn address_at(record: &[u8], offset: usize, vflag: u8) -> Option<IpAddr> {
-        let bytes: [u8; 16] = record.get(offset..offset + 16)?.try_into().ok()?;
-        if vflag & INP_IPV4 != 0 {
-            // struct in_addr_4in6: 12 bytes of padding, then the address.
+    fn address_at(buffer: &[u8], offset: usize, vflag: u8) -> Option<IpAddr> {
+        let bytes: [u8; 16] = buffer.get(offset..offset + 16)?.try_into().ok()?;
+        if vflag & INI_IPV4 != 0 {
+            // struct in4in6_addr: 12 bytes of padding, then the address.
             Some(IpAddr::V4(Ipv4Addr::new(
                 bytes[12], bytes[13], bytes[14], bytes[15],
             )))
-        } else if vflag & INP_IPV6 != 0 {
+        } else if vflag & INI_IPV6 != 0 {
             Some(IpAddr::V6(Ipv6Addr::from(bytes)))
         } else {
             None
         }
     }
 
-    /// One TCP PCB: (local, foreign, socket owner uid).
-    pub type Pcb = (SocketAddr, SocketAddr, u32);
-
-    /// Parse the buffer into PCBs. A record shorter than the fields read
-    /// from it means the layout is not what this code expects: an error,
-    /// so the caller can report the mechanism as broken instead of
-    /// guessing.
-    pub fn parse(buffer: &[u8]) -> Result<Vec<Pcb>, String> {
-        let header = u32_at(buffer, 0).ok_or("short pcblist")? as usize;
-        if header != XINPGEN_LEN {
-            return Err(format!("unexpected pcblist header length {header}"));
+    /// The TCP socket described by a `socket_fdinfo`, `None` for any other
+    /// kind of socket.
+    pub fn parse(buffer: &[u8]) -> Option<TcpSocket> {
+        if buffer.len() < SIZE || i32_at(buffer, SOI_KIND)? != SOCKINFO_TCP {
+            return None;
         }
-        let mut pcbs = Vec::new();
-        let mut offset = XINPGEN_LEN;
-        let mut current: Option<(SocketAddr, SocketAddr)> = None;
-        while offset + 8 <= buffer.len() {
-            let length = u32_at(buffer, offset).ok_or("truncated record")? as usize;
-            let kind = u32_at(buffer, offset + 4).ok_or("truncated record")?;
-            // The trailing xinpgen (netstat stops the same way).
-            if length <= XINPGEN_LEN {
-                break;
-            }
-            let record = buffer
-                .get(offset..offset + length)
-                .ok_or("record runs past the end of the buffer")?;
-            match kind {
-                XSO_INPCB => {
-                    if length < INPCB_MIN_LEN {
-                        return Err(format!("xinpcb_n of {length} bytes"));
-                    }
-                    let vflag = record[INP_VFLAG];
-                    let local = address_at(record, INP_LADDR, vflag);
-                    let foreign = address_at(record, INP_FADDR, vflag);
-                    current = match (local, foreign) {
-                        (Some(local), Some(foreign)) => Some((
-                            SocketAddr::new(local, port_at(record, INP_LPORT).unwrap_or(0)),
-                            SocketAddr::new(foreign, port_at(record, INP_FPORT).unwrap_or(0)),
-                        )),
-                        _ => None,
-                    };
-                }
-                XSO_SOCKET => {
-                    if length < XSOCKET_MIN_LEN {
-                        return Err(format!("xsocket_n of {length} bytes"));
-                    }
-                    if let Some((local, foreign)) = current.take() {
-                        let uid = u32_at(record, SO_UID).ok_or("truncated xsocket_n")?;
-                        pcbs.push((local, foreign, uid));
-                    }
-                }
-                _ => {}
-            }
-            offset += length.div_ceil(8) * 8;
-        }
-        Ok(pcbs)
+        let vflag = buffer[INSI_VFLAG];
+        Some(TcpSocket {
+            local: SocketAddr::new(
+                address_at(buffer, INSI_LADDR, vflag)?,
+                port_at(buffer, INSI_LPORT)?,
+            ),
+            foreign: SocketAddr::new(
+                address_at(buffer, INSI_FADDR, vflag)?,
+                port_at(buffer, INSI_FPORT)?,
+            ),
+            state: i32_at(buffer, TCPSI_STATE)?,
+        })
     }
 }
 
+/// macOS 27 (and possibly earlier releases) shows a process without
+/// Apple's private `com.apple.private.network.statistics` entitlement only
+/// its *own* sockets in `net.inet.tcp.pcblist_n`, so the table `netstat`
+/// reads cannot attribute another process's socket. libproc can: the
+/// kernel lets a process list the descriptors of every process with the
+/// same effective uid (`PROC_PIDLISTFDS`, `PROC_PIDFDSOCKETINFO`) and
+/// refuses those of other users with `EPERM`. So the owner is found by
+/// elimination:
+///
+/// - the client socket is held by a process of this user: same user;
+/// - it is held by none of them, every one of them could be read, and the
+///   connection is still established on the helper's side: another user's
+///   (or root's) process holds it;
+/// - the connection is no longer established: the client is gone (not
+///   found, nothing to decide);
+/// - a process of this user could not be read: undetermined (an error).
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{pcblist, same_endpoint, Owner};
+    use super::fdinfo::{self, TcpSocket};
+    use super::{same_endpoint, Owner};
     use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicI32, Ordering};
 
-    fn read_pcblist() -> Result<Vec<u8>, String> {
-        let name = c"net.inet.tcp.pcblist_n";
-        // The table can grow between the size query and the read; retry a
-        // few times with some headroom.
+    /// `<sys/proc_info.h>`.
+    const PROC_UID_ONLY: u32 = 4;
+    const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
+
+    /// The process that held the last client socket found. Browsers open
+    /// their connections from one network process, so it is asked first;
+    /// a wrong guess only costs the full scan.
+    static LAST_OWNER: AtomicI32 = AtomicI32::new(0);
+
+    fn errno() -> i32 {
+        std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+    }
+
+    fn clear_errno() {
+        // SAFETY: __error returns this thread's errno location.
+        unsafe { *libc::__error() = 0 };
+    }
+
+    /// The pids of this user's processes (effective uid).
+    fn same_user_pids() -> Result<Vec<i32>, String> {
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
         for _ in 0..4 {
-            let mut length: libc::size_t = 0;
             // SAFETY: size query with a null buffer.
-            let status = unsafe {
-                libc::sysctlbyname(
-                    name.as_ptr(),
-                    std::ptr::null_mut(),
-                    &mut length,
-                    std::ptr::null_mut(),
-                    0,
+            let size = unsafe { libc::proc_listpids(PROC_UID_ONLY, uid, std::ptr::null_mut(), 0) };
+            if size <= 0 {
+                return Err(format!(
+                    "proc_listpids: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let mut pids = vec![0i32; size as usize / 4 + 64];
+            // SAFETY: `pids` has the given number of writable bytes.
+            let bytes = unsafe {
+                libc::proc_listpids(
+                    PROC_UID_ONLY,
+                    uid,
+                    pids.as_mut_ptr().cast(),
+                    (pids.len() * 4) as libc::c_int,
                 )
             };
-            if status != 0 {
-                return Err(format!("sysctl: {}", std::io::Error::last_os_error()));
+            if bytes <= 0 {
+                return Err(format!(
+                    "proc_listpids: {}",
+                    std::io::Error::last_os_error()
+                ));
             }
-            length += length / 4 + 4096;
-            let mut buffer = vec![0u8; length];
-            // SAFETY: `buffer` has `length` writable bytes.
-            let status = unsafe {
-                libc::sysctlbyname(
-                    name.as_ptr(),
-                    buffer.as_mut_ptr().cast(),
-                    &mut length,
-                    std::ptr::null_mut(),
-                    0,
-                )
-            };
-            if status == 0 {
-                buffer.truncate(length);
-                return Ok(buffer);
-            }
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ENOMEM) {
-                return Err(format!("sysctl: {error}"));
+            let count = bytes as usize / 4;
+            if count < pids.len() {
+                pids.truncate(count);
+                pids.retain(|pid| *pid > 0);
+                return Ok(pids);
             }
         }
-        Err("the TCP table kept growing".to_string())
+        Err("the process list kept growing".to_string())
+    }
+
+    /// The descriptors of a process: `Ok(None)` if it has exited, `Err`
+    /// with the errno if it may not be read.
+    fn descriptors(pid: i32) -> Result<Option<Vec<libc::proc_fdinfo>>, i32> {
+        let mut capacity = 256usize;
+        loop {
+            let mut fds = vec![
+                libc::proc_fdinfo {
+                    proc_fd: 0,
+                    proc_fdtype: 0,
+                };
+                capacity
+            ];
+            let size = (capacity * std::mem::size_of::<libc::proc_fdinfo>()) as libc::c_int;
+            clear_errno();
+            // SAFETY: `fds` has `size` writable bytes.
+            let bytes = unsafe {
+                libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), size)
+            };
+            if bytes <= 0 {
+                return match errno() {
+                    // Exited, or a zombie without descriptors.
+                    0 | libc::ESRCH => Ok(None),
+                    error => Err(error),
+                };
+            }
+            if bytes < size {
+                fds.truncate(bytes as usize / std::mem::size_of::<libc::proc_fdinfo>());
+                return Ok(Some(fds));
+            }
+            if capacity >= 1 << 20 {
+                return Err(libc::E2BIG);
+            }
+            capacity *= 4;
+        }
+    }
+
+    /// The TCP socket behind descriptor `fd` of `pid`, if it is one.
+    fn tcp_socket(pid: i32, fd: i32) -> Result<Option<TcpSocket>, i32> {
+        let mut buffer = [0u64; fdinfo::SIZE / 8];
+        clear_errno();
+        // SAFETY: `buffer` has SIZE writable bytes.
+        let bytes = unsafe {
+            libc::proc_pidfdinfo(
+                pid,
+                fd,
+                PROC_PIDFDSOCKETINFO,
+                buffer.as_mut_ptr().cast(),
+                fdinfo::SIZE as libc::c_int,
+            )
+        };
+        if bytes as usize != fdinfo::SIZE {
+            return match errno() {
+                // The process may not be read after all.
+                libc::EPERM => Err(libc::EPERM),
+                // Closed or exited in the meantime.
+                _ => Ok(None),
+            };
+        }
+        // SAFETY: plain bytes of the initialised buffer.
+        let bytes: &[u8] =
+            unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast(), fdinfo::SIZE) };
+        Ok(fdinfo::parse(bytes))
+    }
+
+    /// What one scan found.
+    #[derive(Default)]
+    struct Scan {
+        /// A process of this user holds the client socket.
+        owner: Option<i32>,
+        /// The state of the helper's side of the connection.
+        server_state: Option<i32>,
+        /// Processes of this user that could not be read, and why.
+        unreadable: usize,
+        last_errno: i32,
+    }
+
+    impl Scan {
+        /// Look through one process. Returns true once the client socket
+        /// is found.
+        fn process(&mut self, pid: i32, own_pid: i32, local: SocketAddr, peer: SocketAddr) -> bool {
+            let fds = match descriptors(pid) {
+                Ok(Some(fds)) => fds,
+                Ok(None) => return false,
+                Err(error) => {
+                    self.unreadable += 1;
+                    self.last_errno = error;
+                    return false;
+                }
+            };
+            for fd in fds {
+                if fd.proc_fdtype != libc::PROX_FDTYPE_SOCKET as u32 {
+                    continue;
+                }
+                let socket = match tcp_socket(pid, fd.proc_fd) {
+                    Ok(Some(socket)) => socket,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        self.unreadable += 1;
+                        self.last_errno = error;
+                        return false;
+                    }
+                };
+                if same_endpoint(socket.local, peer) && same_endpoint(socket.foreign, local) {
+                    self.owner = Some(pid);
+                    return true;
+                }
+                if pid == own_pid
+                    && same_endpoint(socket.local, local)
+                    && same_endpoint(socket.foreign, peer)
+                {
+                    self.server_state = Some(socket.state);
+                }
+            }
+            false
+        }
     }
 
     pub fn lookup(local: SocketAddr, peer: SocketAddr) -> Result<Owner, String> {
-        let buffer = read_pcblist()?;
-        let pcbs = pcblist::parse(&buffer)?;
-        // SAFETY: geteuid has no preconditions.
-        let own = unsafe { libc::geteuid() };
-        Ok(pcbs
-            .iter()
-            .find(|(pcb_local, pcb_foreign, _)| {
-                same_endpoint(*pcb_local, peer) && same_endpoint(*pcb_foreign, local)
-            })
-            .map_or(Owner::NotFound, |(_, _, uid)| {
-                if *uid == own {
-                    Owner::SameUser
-                } else {
-                    Owner::OtherUser
+        let own_pid = std::process::id() as i32;
+        let hint = LAST_OWNER.load(Ordering::Relaxed);
+        if hint > 0 && Scan::default().process(hint, own_pid, local, peer) {
+            return Ok(Owner::SameUser);
+        }
+        // Two full passes: a process that forked and exited between the
+        // process list and the scan may have handed the socket on.
+        let mut scan = Scan::default();
+        for _ in 0..2 {
+            scan = Scan::default();
+            for pid in same_user_pids()? {
+                if scan.process(pid, own_pid, local, peer) {
+                    LAST_OWNER.store(pid, Ordering::Relaxed);
+                    return Ok(Owner::SameUser);
                 }
-            }))
+            }
+        }
+        if scan.server_state != Some(fdinfo::ESTABLISHED) {
+            // The client closed (or never had) this connection.
+            return Ok(Owner::NotFound);
+        }
+        if scan.unreadable > 0 {
+            return Err(format!(
+                "{} process(es) of this user could not be inspected ({})",
+                scan.unreadable,
+                std::io::Error::from_raw_os_error(scan.last_errno)
+            ));
+        }
+        Ok(Owner::OtherUser)
     }
 }
 
@@ -697,7 +953,7 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
+    use std::net::{Ipv4Addr, Ipv6Addr};
 
     #[test]
     fn decisions_fail_open_only_on_lookup_errors() {
@@ -717,11 +973,16 @@ mod tests {
             "the first error is kept"
         );
 
-        // A mechanism that failed its self-test is reported and not used.
+        // A mechanism that failed its self-test is reported and not used:
+        // no lookup, nothing counted.
         let open = PeerGuard::from_self_test(Err("no /proc".into()));
         assert_eq!(open.decide(Ok(Owner::OtherUser)), Verdict::Allow);
+        let local = SocketAddr::from((Ipv4Addr::LOCALHOST, 1));
+        assert_eq!(open.check(local, local), Verdict::Allow);
         assert_eq!(open.status()["mode"], "unrestricted");
         assert_eq!(open.status()["detail"], "no /proc");
+        assert_eq!(open.status()["lookup_errors"], 0);
+        assert_eq!(open.status()["last_lookup_error"], Value::Null);
     }
 
     /// Real kernel output: the first two rows are a loopback connection
@@ -780,50 +1041,84 @@ mod tests {
     }
 
     #[test]
-    fn pcblist_records_are_parsed() {
-        use pcblist::*;
-        // Header, one PCB (inpcb + socket + an unrelated record), trailer.
-        let mut buffer = vec![0u8; XINPGEN_LEN];
-        buffer[..4].copy_from_slice(&(XINPGEN_LEN as u32).to_ne_bytes());
-        let mut inpcb = vec![0u8; 104];
-        inpcb[..4].copy_from_slice(&104u32.to_ne_bytes());
-        inpcb[4..8].copy_from_slice(&XSO_INPCB.to_ne_bytes());
-        inpcb[INP_FPORT..INP_FPORT + 2].copy_from_slice(&1080u16.to_be_bytes());
-        inpcb[INP_LPORT..INP_LPORT + 2].copy_from_slice(&40012u16.to_be_bytes());
-        inpcb[INP_VFLAG] = INP_IPV4;
-        inpcb[INP_FADDR + 12..INP_FADDR + 16].copy_from_slice(&[127, 0, 0, 1]);
-        inpcb[INP_LADDR + 12..INP_LADDR + 16].copy_from_slice(&[127, 0, 0, 1]);
-        buffer.extend_from_slice(&inpcb);
-        let mut socket = vec![0u8; 116]; // padded to 120 below
-        socket[..4].copy_from_slice(&116u32.to_ne_bytes());
-        socket[4..8].copy_from_slice(&XSO_SOCKET.to_ne_bytes());
-        socket[SO_UID..SO_UID + 4].copy_from_slice(&501u32.to_ne_bytes());
-        buffer.extend_from_slice(&socket);
-        buffer.extend_from_slice(&[0u8; 4]);
-        let mut other = vec![0u8; 32];
-        other[..4].copy_from_slice(&32u32.to_ne_bytes());
-        other[4..8].copy_from_slice(&0x20u32.to_ne_bytes());
-        buffer.extend_from_slice(&other);
-        let mut trailer = vec![0u8; XINPGEN_LEN];
-        trailer[..4].copy_from_slice(&(XINPGEN_LEN as u32).to_ne_bytes());
-        buffer.extend_from_slice(&trailer);
-        let pcbs = parse(&buffer).unwrap();
+    fn socket_fdinfo_is_parsed() {
+        use fdinfo::*;
+        let mut buffer = vec![0u8; SIZE];
+        buffer[SOI_KIND..SOI_KIND + 4].copy_from_slice(&SOCKINFO_TCP.to_ne_bytes());
+        // Ports: network-order u16 values stored in `int`s.
+        let port = |value: u16| i32::from(u16::from_ne_bytes(value.to_be_bytes()));
+        buffer[INSI_LPORT..INSI_LPORT + 4].copy_from_slice(&port(40012).to_ne_bytes());
+        buffer[INSI_FPORT..INSI_FPORT + 4].copy_from_slice(&port(1080).to_ne_bytes());
+        buffer[INSI_VFLAG] = INI_IPV4;
+        buffer[INSI_LADDR + 12..INSI_LADDR + 16].copy_from_slice(&[127, 0, 0, 1]);
+        buffer[INSI_FADDR + 12..INSI_FADDR + 16].copy_from_slice(&[127, 0, 0, 2]);
+        buffer[TCPSI_STATE..TCPSI_STATE + 4].copy_from_slice(&ESTABLISHED.to_ne_bytes());
         assert_eq!(
-            pcbs,
-            vec![(
-                SocketAddr::from((Ipv4Addr::LOCALHOST, 40012)),
-                SocketAddr::from((Ipv4Addr::LOCALHOST, 1080)),
-                501
-            )]
+            parse(&buffer),
+            Some(TcpSocket {
+                local: SocketAddr::from((Ipv4Addr::LOCALHOST, 40012)),
+                foreign: SocketAddr::from((Ipv4Addr::new(127, 0, 0, 2), 1080)),
+                state: ESTABLISHED,
+            })
         );
-        // A record shorter than the fields read is a layout error.
-        let mut short = buffer[..XINPGEN_LEN].to_vec();
-        let mut tiny = vec![0u8; 40];
-        tiny[..4].copy_from_slice(&40u32.to_ne_bytes());
-        tiny[4..8].copy_from_slice(&XSO_INPCB.to_ne_bytes());
-        short.extend_from_slice(&tiny);
-        assert!(parse(&short).is_err());
-        assert!(parse(&[1, 2]).is_err());
+        buffer[INSI_VFLAG] = INI_IPV6;
+        buffer[INSI_LADDR..INSI_LADDR + 16].copy_from_slice(&Ipv6Addr::LOCALHOST.octets());
+        buffer[INSI_FADDR..INSI_FADDR + 16].copy_from_slice(&Ipv6Addr::LOCALHOST.octets());
+        let socket = parse(&buffer).unwrap();
+        assert_eq!(socket.local, SocketAddr::from((Ipv6Addr::LOCALHOST, 40012)));
+        // Not a TCP socket, unknown family, short buffer.
+        buffer[INSI_VFLAG] = 0;
+        assert_eq!(parse(&buffer), None);
+        buffer[SOI_KIND..SOI_KIND + 4].copy_from_slice(&1i32.to_ne_bytes());
+        assert_eq!(parse(&buffer), None);
+        assert_eq!(parse(&buffer[..100]), None);
+    }
+
+    /// Not a test: the entry point of the self-test's probe when the test
+    /// binary is started as one (see `spawn_probe`). Returns at once in a
+    /// normal test run.
+    #[test]
+    fn peer_probe_child() {
+        run_probe_if_requested();
+    }
+
+    /// The property the self-test relies on, checked directly: a socket
+    /// held by a *different* process (a child) is found as this user's.
+    /// A lookup that sees only this process's own sockets (as the macOS
+    /// TCP table does for unentitled processes) fails here. On macOS, where
+    /// "another user" is concluded by elimination, a connection whose
+    /// client has gone must come out as "not found" instead.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn child_process_connections_are_found_as_this_user() {
+        let probe = Probe::start().unwrap();
+        let started = Instant::now();
+        let owner = lookup(probe.listener, probe.peer).unwrap();
+        let first = started.elapsed();
+        assert_eq!(owner, Owner::SameUser);
+        let rounds = 20;
+        let started = Instant::now();
+        for _ in 0..rounds {
+            assert_eq!(lookup(probe.listener, probe.peer).unwrap(), Owner::SameUser);
+        }
+        let repeated = started.elapsed() / rounds;
+        // A connection nobody has: the full scan of every process.
+        let bogus = SocketAddr::new(probe.peer.ip(), probe.peer.port().wrapping_add(1).max(1));
+        let started = Instant::now();
+        assert_eq!(lookup(probe.listener, bogus).unwrap(), Owner::NotFound);
+        eprintln!(
+            "child peer lookup ({MECHANISM}): first {first:?}, then {repeated:?}, miss {:?}",
+            started.elapsed()
+        );
+        let (listener, peer) = (probe.listener, probe.peer);
+        let server = probe._server.try_clone().unwrap();
+        probe.finish();
+        // The client side is closed; give the FIN a moment to arrive.
+        std::thread::sleep(Duration::from_millis(50));
+        if cfg!(target_os = "macos") {
+            assert_eq!(lookup(listener, peer).unwrap(), Owner::NotFound);
+        }
+        drop(server);
     }
 
     /// The real mechanism of this platform finds this process's own client

@@ -71,8 +71,9 @@ windows-native-keyring-store = { version = "1.1.0", default-features = false, fe
 # OpenProcess/GetExitCodeProcess for the leftover-file liveness check,
 # CREATE_NO_WINDOW for the Mullvad CLI, and for the SOCKS5 peer check the
 # TCP owner table (IpHelper), the token user (Security) and
-# SO_EXCLUSIVEADDRUSE (WinSock).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security"] }
+# SO_EXCLUSIVEADDRUSE (WinSock), and LockFileEx for the app-device lock
+# (Storage_FileSystem, System_IO).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Secret Service over D-Bus with zbus (pure Rust: no libdbus) and RustCrypto

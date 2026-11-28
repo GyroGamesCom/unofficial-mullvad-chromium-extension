@@ -285,9 +285,12 @@ pub fn app_device_lock_file() -> PathBuf {
 
 /// A cross-profile lock for the shared Mullvad desktop-app device key.
 ///
-/// The lock is an exclusive advisory lock (`flock` on Unix, `LockFileEx` on
-/// Windows, through `File::try_lock`) on `app-device.lock`, held for as long
-/// as this value lives. The operating system releases it when the process
+/// The lock is an exclusive lock on `app-device.lock`, held for as long as
+/// this value lives: `flock` on the whole file on Unix (advisory, so the
+/// file stays readable), and on Windows `LockFileEx` on one byte far beyond
+/// the file's content (see [`APP_DEVICE_LOCK_BYTE`]), because a Windows
+/// byte-range lock is mandatory: a whole-file lock would make the owner
+/// details unreadable to everyone but the owner's handle. The operating system releases it when the process
 /// ends, so a crashed helper never leaves a stale lock behind and there is
 /// no "is the owner still alive?" takeover that two helpers could race
 /// through. The file itself is never deleted (deleting a locked file would
@@ -297,6 +300,58 @@ pub fn app_device_lock_file() -> PathBuf {
 /// liveness check) away while this one holds the lock.
 pub struct AppDeviceLock {
     _file: fs::File,
+}
+
+/// Windows: the byte of `app-device.lock` that is locked. Every helper
+/// locks the same byte, so the lock is exactly as exclusive as a whole-file
+/// lock, while the owner details at the start of the file stay readable.
+/// Locking beyond the end of a file is allowed and allocates nothing.
+/// 0.16.0 locked the whole range (`File::try_lock`), which contains this
+/// byte, so a 0.16.0 helper and this one still exclude each other.
+#[cfg(windows)]
+const APP_DEVICE_LOCK_BYTE: u64 = 1 << 30;
+
+/// Take the app-device lock on `file` without waiting.
+#[cfg(not(windows))]
+fn try_lock_app_device(file: &fs::File) -> Result<(), fs::TryLockError> {
+    file.try_lock()
+}
+
+#[cfg(windows)]
+fn try_lock_app_device(file: &fs::File) -> Result<(), fs::TryLockError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
+    use windows_sys::Win32::Storage::FileSystem::{
+        LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+    };
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+
+    let mut overlapped = OVERLAPPED::default();
+    overlapped.Anonymous.Anonymous.Offset = APP_DEVICE_LOCK_BYTE as u32;
+    overlapped.Anonymous.Anonymous.OffsetHigh = (APP_DEVICE_LOCK_BYTE >> 32) as u32;
+    // SAFETY: the handle is open for as long as `file` is borrowed, and the
+    // handle is synchronous (std opens files without FILE_FLAG_OVERLAPPED),
+    // so the call completes before it returns and `overlapped` only needs
+    // to live until then.
+    let locked = unsafe {
+        LockFileEx(
+            file.as_raw_handle() as _,
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        )
+    };
+    if locked != 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        // Held through another handle (this process or another one).
+        Some(code) if code == ERROR_LOCK_VIOLATION as i32 => Err(fs::TryLockError::WouldBlock),
+        _ => Err(fs::TryLockError::Error(error)),
+    }
 }
 
 impl AppDeviceLock {
@@ -315,7 +370,7 @@ impl AppDeviceLock {
         let mut file = options
             .open(&path)
             .map_err(|error| format!("Could not create the app-device lock: {error}"))?;
-        match file.try_lock() {
+        match try_lock_app_device(&file) {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => {
                 return Err(
@@ -725,6 +780,9 @@ mod tests {
             Some(std::process::id().to_string().as_str()),
             "the owner's pid is on the first line, for older helpers"
         );
+        // Readable through another handle while the lock is held, also on
+        // Windows, where a byte-range lock is mandatory.
+        assert_eq!(owner.lines().nth(1), Some("profile-one"));
 
         drop(first);
         let third = AppDeviceLock::acquire("profile-three").expect("lock after release");

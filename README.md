@@ -344,8 +344,10 @@ this browser profile only. Turn off the browser's own secure DNS (in Brave:
 - **TCP only.** The local SOCKS5 proxy does not relay UDP, so the browser
   uses TCP for everything it proxies (no HTTP/3).
 - **Same-user programs can use the proxy.** The SOCKS5 proxy listens on
-  loopback only and refuses other operating-system users' programs, but any
-  program running as your user can use it while the tunnel is up.
+  loopback only and refuses other operating-system users' programs (unless
+  its start-up check fails; `diagnose` then shows `proxy_access.mode`
+  `unrestricted`), but any program running as your user can use it while
+  the tunnel is up.
 - **IPv6 needs a device with an IPv6 tunnel address.** Some older devices and
   app-device imports have none; they stay IPv4-only and IPv6-only sites do not
   load. Log out and in again to create a new device.

@@ -53,6 +53,10 @@ const DOWNLOAD_PORT: u16 = 10;
 /// Sends part of a response, then resets the connection.
 const RESET_PORT: u16 = 11;
 const STEP: Duration = Duration::from_secs(10);
+/// How long the test servers' listeners wait for a connection: as long as
+/// the harness lives (its tasks are aborted with it), so a slow machine
+/// never finds a service gone because a listener gave up.
+const LISTEN: Duration = Duration::from_secs(3600);
 
 fn keypair() -> ([u8; 32], [u8; 32]) {
     let secret: [u8; 32] = rand::random();
@@ -264,7 +268,7 @@ async fn start_server(
         let stack = netstack.clone();
         let uploads = uploads.clone();
         tasks.spawn(async move {
-            while let Ok(connection) = TcpConnection::accept(stack.clone(), port, STEP).await {
+            while let Ok(connection) = TcpConnection::accept(stack.clone(), port, LISTEN).await {
                 tokio::spawn(serve_special(port, connection, uploads.clone()));
             }
         });
@@ -274,7 +278,7 @@ async fn start_server(
     for _ in 0..4 {
         let dns_stack = netstack.clone();
         tasks.spawn(async move {
-            while let Ok(connection) = TcpConnection::accept(dns_stack.clone(), 53, STEP).await {
+            while let Ok(connection) = TcpConnection::accept(dns_stack.clone(), 53, LISTEN).await {
                 serve_dns(connection).await;
             }
         });
@@ -282,7 +286,7 @@ async fn start_server(
         let peers = echo_peers.clone();
         tasks.spawn(async move {
             while let Ok(connection) =
-                TcpConnection::accept(echo_stack.clone(), ECHO_PORT, STEP).await
+                TcpConnection::accept(echo_stack.clone(), ECHO_PORT, LISTEN).await
             {
                 serve_echo(connection, peers.clone()).await;
             }

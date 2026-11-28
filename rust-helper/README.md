@@ -328,22 +328,30 @@ This is a prototype without an audit. The SOCKS5 server listens on
 Chromium cannot authenticate to a SOCKS5 proxy, so the helper checks the
 *peer* of every connection: it looks up which OS user owns the connecting
 socket and closes connections from other users without a reply
-(`src/peercred.rs`). Each lookup reads the current table; nothing is cached.
+(`src/peercred.rs`). Each lookup reads the current tables; nothing is cached.
 
 | Platform | Mechanism |
 |---|---|
 | Linux | `uid` of the client socket in `/proc/net/tcp` and `/proc/net/tcp6` |
-| macOS | `so_uid` from the `net.inet.tcp.pcblist_n` sysctl (as `netstat` uses) |
+| macOS | libproc: the socket descriptors of the helper user's processes (`PROC_PIDLISTFDS`, `PROC_PIDFDSOCKETINFO`). Found there: same user. Found in none of them while the connection is still open: another user (the kernel lets a process read only its own user's processes). A process of the user that cannot be read makes the result undetermined |
 | Windows | `GetExtendedTcpTable(TCP_TABLE_OWNER_PID_ALL)`, then the owning process's token user compared with the helper's (`EqualSid`); a process this user may not open counts as another user |
 
-The mechanism is checked once per helper process with a connection to a
-listener of its own (IPv4 and, where available, IPv6). If that self-test
-fails (an unusual kernel, a hardened `/proc`, an unsupported platform), the
-port stays open to every local process and `diagnose.proxy_access.mode` is
-`unrestricted` with the reason: a broken lookup must not take the browser
-offline. A single lookup that fails later (for example out of file
-descriptors) also lets that connection through and is counted in
-`lookup_errors`. A connection whose socket is not found at all is refused.
+The `net.inet.tcp.pcblist_n` sysctl that `netstat` reads is no use on macOS:
+without Apple's private `com.apple.private.network.statistics` entitlement a
+process sees only its own sockets there (macOS 27).
+
+At start-up the helper checks the mechanism with a socket owned by *another*
+process: it runs itself as a short-lived child (environment variable
+`MULLVAD_BROWSER_PEER_PROBE`) that connects to a throwaway listener, and the
+lookup must attribute that socket to this user. If not (an unusual kernel, a
+hardened `/proc`, an unsupported platform), the port stays open to every
+local process, no lookups are made, and `diagnose.proxy_access.mode` is
+`unrestricted` with the reason in `detail`: a broken lookup must not take
+the browser offline. A lookup that fails or does not find the socket later
+(out of file descriptors, a client that has already closed) lets that
+connection through and is counted in `lookup_errors`. Refusing another
+user's connection is covered by unit tests only, not yet by a test with a
+second real account.
 
 This does **not** separate processes of the same OS user: they can use the
 proxy like the browser, and they can read the helper's state and the browser

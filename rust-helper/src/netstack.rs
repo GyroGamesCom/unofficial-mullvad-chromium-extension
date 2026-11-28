@@ -26,7 +26,7 @@ use smoltcp::phy::{Device as PhyDevice, DeviceCapabilities, Medium, RxToken, TxT
 use smoltcp::socket::tcp;
 use smoltcp::time::{Duration as SmolDuration, Instant as SmolInstant};
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpListenEndpoint};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -283,6 +283,15 @@ struct Inner {
     sockets: SocketSet<'static>,
     /// Sockets whose owner is gone, with the time they were released.
     released: Vec<(SocketHandle, Instant)>,
+    /// Data of connections in TIME-WAIT that their owner has not read yet.
+    /// smoltcp ends TIME-WAIT after 10 seconds with a full reset of the
+    /// socket, which drops the unread receive buffer and the record of the
+    /// peer's FIN; a later read would then report a reset and the relay
+    /// would turn a complete response into a RST. TIME-WAIT is reached only
+    /// after the peer's FIN, so nothing more can arrive: the rest is moved
+    /// here and the entry's presence stands for that FIN. At most one
+    /// receive buffer per connection, removed with the socket.
+    parked: HashMap<SocketHandle, VecDeque<u8>>,
 }
 
 impl Inner {
@@ -291,15 +300,39 @@ impl Inner {
     fn reap(&mut self) {
         let now = Instant::now();
         let sockets = &mut self.sockets;
+        let parked = &mut self.parked;
         self.released.retain(|(handle, since)| {
             let state = sockets.get::<tcp::Socket>(*handle).state();
             let done = matches!(state, tcp::State::Closed | tcp::State::TimeWait)
                 || now.duration_since(*since) > LINGER;
             if done {
                 sockets.remove(*handle);
+                parked.remove(handle);
             }
             !done
         });
+    }
+
+    /// Move what is left to read on TIME-WAIT connections into `parked`
+    /// before smoltcp's TIME-WAIT timer can discard it.
+    fn park_time_wait(&mut self) {
+        for (handle, socket) in self.sockets.iter_mut() {
+            let smoltcp::socket::Socket::Tcp(socket) = socket else {
+                continue;
+            };
+            if socket.state() != tcp::State::TimeWait {
+                continue;
+            }
+            let parked = self.parked.entry(handle).or_default();
+            while let Ok(taken) = socket.recv(|data| {
+                parked.extend(data.iter().copied());
+                (data.len(), data.len())
+            }) {
+                if taken == 0 {
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -309,6 +342,10 @@ pub struct NetStack {
     tx: mpsc::Sender<BytesMut>,
     addrs: TunnelAddrs,
     activity: Notify,
+    /// Tests: how far the stack's clock runs ahead of the real one, so
+    /// smoltcp's timers can be driven without waiting for them.
+    #[cfg(test)]
+    clock_ahead_ms: std::sync::atomic::AtomicU64,
 }
 
 impl NetStack {
@@ -324,11 +361,36 @@ impl NetStack {
                 device,
                 sockets: SocketSet::new(vec![]),
                 released: Vec::new(),
+                parked: HashMap::new(),
             }),
             tx,
             addrs,
             activity: Notify::new(),
+            #[cfg(test)]
+            clock_ahead_ms: std::sync::atomic::AtomicU64::new(0),
         })
+    }
+
+    /// The stack's notion of the current time.
+    #[cfg(not(test))]
+    fn now(&self) -> SmolInstant {
+        SmolInstant::now()
+    }
+
+    /// Tests: the real time plus however far a test moved the clock on.
+    #[cfg(test)]
+    fn now(&self) -> SmolInstant {
+        let ahead = self
+            .clock_ahead_ms
+            .load(std::sync::atomic::Ordering::Relaxed);
+        SmolInstant::now() + SmolDuration::from_millis(ahead)
+    }
+
+    /// Tests: move the stack's clock forward by `by`.
+    #[cfg(test)]
+    fn advance_clock(&self, by: Duration) {
+        self.clock_ahead_ms
+            .fetch_add(by.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn has_ipv6(&self) -> bool {
@@ -350,8 +412,11 @@ impl NetStack {
             } = &mut *inner;
             // Packets left over from the last poll go first, in order.
             let before = device.flush_tx(&self.tx).unwrap_or(0);
-            let result = interface.poll(SmolInstant::now(), device, sockets);
+            let result = interface.poll(self.now(), device, sockets);
             let after = device.flush_tx(&self.tx).unwrap_or(0);
+            // Right after the poll that may have entered TIME-WAIT, so the
+            // data is safe long before that state's timer runs out.
+            inner.park_time_wait();
             // After the poll, so an aborted socket's RST has gone out.
             inner.reap();
             (result, before + after)
@@ -541,10 +606,24 @@ impl TcpConnection {
         loop {
             netstack.poll();
             let endpoints = {
-                let inner = netstack.inner.lock();
-                let socket = inner.sockets.get::<tcp::Socket>(handle);
-                (socket.state() == tcp::State::Established)
-                    .then(|| (socket.local_endpoint(), socket.remote_endpoint()))
+                let mut inner = netstack.inner.lock();
+                let socket = inner.sockets.get_mut::<tcp::Socket>(handle);
+                match socket.state() {
+                    // The client may have sent its data and its FIN before
+                    // this task looked (CLOSE-WAIT): still a connection to
+                    // hand out, with everything it sent waiting to be read.
+                    tcp::State::Established | tcp::State::CloseWait => {
+                        Some((socket.local_endpoint(), socket.remote_endpoint()))
+                    }
+                    // Reset before it was taken: listen again.
+                    tcp::State::Closed => {
+                        socket
+                            .listen(port)
+                            .map_err(|error| NetError::Other(error.to_string()))?;
+                        None
+                    }
+                    _ => None,
+                }
             };
             if let Some((Some(local), Some(remote))) = endpoints {
                 return Ok(Self {
@@ -589,6 +668,17 @@ impl TcpConnection {
             self.netstack.poll();
             {
                 let mut inner = self.netstack.inner.lock();
+                if let Some(parked) = inner.parked.get_mut(&self.handle) {
+                    // TIME-WAIT: the rest of the data, then the peer's FIN.
+                    let read = parked.len().min(buffer.len());
+                    for (slot, byte) in buffer.iter_mut().zip(parked.drain(..read)) {
+                        *slot = byte;
+                    }
+                    if parked.is_empty() {
+                        parked.shrink_to_fit();
+                    }
+                    return Ok(read);
+                }
                 let socket = inner.sockets.get_mut::<tcp::Socket>(self.handle);
                 match socket.recv_slice(buffer) {
                     Ok(0) => {}
@@ -978,6 +1068,178 @@ pub(crate) mod tests {
         // Aborted sockets are closed at once and removed on the next poll.
         netstack.poll();
         assert_eq!(netstack.socket_count(), 0);
+    }
+
+    /// Feed every packet `from` emits into `to`.
+    fn wire(mut from: mpsc::Receiver<BytesMut>, to: Arc<NetStack>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            while let Some(packet) = from.recv().await {
+                to.push_rx(packet);
+                to.poll();
+            }
+        })
+    }
+
+    /// The test servers' `accept` hands out a connection whose client has
+    /// already sent everything and its FIN (CLOSE-WAIT) before the
+    /// accepting task got to look, instead of waiting for ESTABLISHED until
+    /// its deadline and then aborting it with a RST. That slow-scheduler
+    /// ordering made `client_half_close_still_gets_the_response` fail with
+    /// a reset on a loaded CI machine.
+    #[tokio::test]
+    async fn accept_takes_a_connection_the_client_already_half_closed() {
+        const SERVER: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
+        let (client_tx, client_rx) = mpsc::channel(64);
+        let client = NetStack::new(
+            client_tx,
+            TunnelAddrs {
+                ipv4: V4,
+                ipv6: None,
+            },
+            1380,
+        );
+        let (server_tx, server_rx) = mpsc::channel(64);
+        let server = NetStack::new(
+            server_tx,
+            TunnelAddrs {
+                ipv4: SERVER,
+                ipv6: None,
+            },
+            1380,
+        );
+        let _to_server = wire(client_rx, server.clone());
+        let _to_client = wire(server_rx, client.clone());
+
+        // Poll the accept once (that puts the listener in place), then let
+        // it sit while the client connects, uploads and half-closes.
+        let accept = TcpConnection::accept(server.clone(), 9, Duration::from_secs(10));
+        tokio::pin!(accept);
+        assert!(tokio::time::timeout(Duration::ZERO, &mut accept)
+            .await
+            .is_err());
+        let connection = TcpConnection::connect(client.clone(), SocketAddr::from((SERVER, 9)))
+            .await
+            .unwrap();
+        connection.write_all(b"request").await.unwrap();
+        connection.shutdown_write();
+        let half_closed = || {
+            server
+                .inner
+                .lock()
+                .sockets
+                .iter()
+                .any(|(_, socket)| match socket {
+                    smoltcp::socket::Socket::Tcp(tcp) => tcp.state() == tcp::State::CloseWait,
+                    #[allow(unreachable_patterns)]
+                    _ => false,
+                })
+        };
+        for _ in 0..500 {
+            if half_closed() {
+                break;
+            }
+            server.wait().await;
+        }
+        assert!(
+            half_closed(),
+            "the server side reached CLOSE-WAIT unaccepted"
+        );
+
+        let accepted = tokio::time::timeout(Duration::from_secs(5), accept)
+            .await
+            .expect("accepted at once, not after the deadline")
+            .unwrap();
+        let mut buffer = [0u8; 64];
+        let read = accepted.read(&mut buffer).await.unwrap();
+        assert_eq!(&buffer[..read], b"request");
+        assert_eq!(accepted.read(&mut buffer).await, Ok(0), "then the FIN");
+        accepted.write_all(b"answer").await.unwrap();
+        accepted.shutdown_write();
+        let read = tokio::time::timeout(Duration::from_secs(5), connection.read(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buffer[..read], b"answer");
+        assert_eq!(connection.read(&mut buffer).await, Ok(0), "a clean end");
+    }
+
+    /// After the tunnel connection's own FIN (the browser half-closed),
+    /// the server's last data and FIN put it in TIME-WAIT. smoltcp resets
+    /// the socket when TIME-WAIT ends (10 seconds), discarding whatever was
+    /// not read yet; a browser that reads slowly must still get all of it
+    /// and a clean end, not a reset.
+    #[tokio::test]
+    async fn unread_data_survives_the_end_of_time_wait() {
+        const SERVER: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
+        let (client_tx, client_rx) = mpsc::channel(64);
+        let client = NetStack::new(
+            client_tx,
+            TunnelAddrs {
+                ipv4: V4,
+                ipv6: None,
+            },
+            1380,
+        );
+        let (server_tx, server_rx) = mpsc::channel(64);
+        let server = NetStack::new(
+            server_tx,
+            TunnelAddrs {
+                ipv4: SERVER,
+                ipv6: None,
+            },
+            1380,
+        );
+        let _to_server = wire(client_rx, server.clone());
+        let _to_client = wire(server_rx, client.clone());
+        let accept = TcpConnection::accept(server.clone(), 9, Duration::from_secs(10));
+        tokio::pin!(accept);
+        // The first poll puts the listener in place.
+        assert!(tokio::time::timeout(Duration::ZERO, &mut accept)
+            .await
+            .is_err());
+        let connection = TcpConnection::connect(client.clone(), SocketAddr::from((SERVER, 9)))
+            .await
+            .unwrap();
+        connection.shutdown_write();
+        let accepted = accept.await.unwrap();
+        let mut buffer = vec![0u8; 4096];
+        assert_eq!(accepted.read(&mut buffer).await, Ok(0));
+        let response: Vec<u8> = (0..30_000u32).map(|i| i as u8).collect();
+        accepted.write_all(&response).await.unwrap();
+        accepted.shutdown_write();
+
+        // Nothing is read until the client's side is in TIME-WAIT...
+        for _ in 0..500 {
+            if client.state(connection.handle) == tcp::State::TimeWait {
+                break;
+            }
+            server.poll();
+            client.wait().await;
+        }
+        assert_eq!(client.state(connection.handle), tcp::State::TimeWait);
+        // ... and until TIME-WAIT is over.
+        client.advance_clock(Duration::from_secs(11));
+        for _ in 0..10 {
+            client.poll();
+        }
+        assert_eq!(client.state(connection.handle), tcp::State::Closed);
+
+        let mut received = Vec::new();
+        loop {
+            match connection.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(read) => received.extend_from_slice(&buffer[..read]),
+                Err(error) => panic!("{error} after {} bytes", received.len()),
+            }
+        }
+        assert_eq!(received, response);
+        assert_eq!(connection.read(&mut buffer).await, Ok(0), "still the end");
+        drop(connection);
+        client.poll();
+        assert!(
+            client.inner.lock().parked.is_empty(),
+            "freed with the socket"
+        );
     }
 
     #[test]
