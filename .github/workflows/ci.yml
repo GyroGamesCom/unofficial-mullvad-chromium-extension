@@ -140,7 +140,7 @@ jobs:
             if ($errors) { $errors | ForEach-Object { Write-Host "${file}: $_" }; $failed = $true } else { Write-Host "parsed $file" }
           }
           if (Get-Module -ListAvailable PSScriptAnalyzer) {
-            $issues = Invoke-ScriptAnalyzer -Path release/windows, native -Recurse -Severity Error
+            $issues = @('release/windows', 'native') | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Recurse -Severity Error }
             if ($issues) { $issues | Format-Table -AutoSize | Out-String | Write-Host; $failed = $true }
           } else {
             Write-Host 'PSScriptAnalyzer is not installed on this runner; parse check only.'
