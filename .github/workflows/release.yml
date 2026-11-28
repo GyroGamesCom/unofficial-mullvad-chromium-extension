@@ -155,6 +155,14 @@ jobs:
           git config --global core.longpaths true
           echo "CARGO_NET_GIT_FETCH_WITH_CLI=true" >> "$GITHUB_ENV"
 
+      # aws-lc-sys compiles C sources from the cargo registry, and the C
+      # compiler embeds their full paths. --remap-path-prefix only covers
+      # Rust, so keep the registry outside the runner's user profile.
+      - name: Cargo home outside the user profile
+        run: |
+          mkdir -p /c/cargo-home
+          echo 'CARGO_HOME=C:\cargo-home' >> "$GITHUB_ENV"
+
       - name: Install protoc
         run: echo "PROTOC=$(bash scripts/ci/install-protoc.sh "$RUNNER_TEMP/protoc")" >> "$GITHUB_ENV"
 
