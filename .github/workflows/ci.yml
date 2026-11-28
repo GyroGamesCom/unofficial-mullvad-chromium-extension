@@ -142,7 +142,9 @@ jobs:
           # started as the browser command.
           mkdir -p "$fake/standin"
           cp /usr/bin/sleep "$fake/standin/brave"
-          "$fake/standin/brave" 300 & standin=$!
+          # Started under the name "sleep": where sleep is a multi-call
+          # binary it picks its program by that name, not by the file name.
+          (exec -a sleep "$fake/standin/brave" 300) & standin=$!
           ln -s "$(hostname)-$standin" "$lock"
           if run_wrapper > "$fake/running.txt" 2>&1; then exit 1; fi
           cat "$fake/running.txt"
