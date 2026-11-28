@@ -24,7 +24,9 @@ curl -fsSL --retry 3 -o "$ZIP" \
   "https://github.com/protocolbuffers/protobuf/releases/download/v$VERSION/protoc-$VERSION-$ASSET.zip"
 
 if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL="$(sha256sum "$ZIP" | cut -d ' ' -f 1)"
+  # GNU sha256sum prefixes the hash with a backslash when the path contains
+  # one (Windows runners); strip it.
+  ACTUAL="$(sha256sum "$ZIP" | cut -d ' ' -f 1 | tr -d '\\')"
 else
   ACTUAL="$(shasum -a 256 "$ZIP" | cut -d ' ' -f 1)"
 fi

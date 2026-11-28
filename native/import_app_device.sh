@@ -62,6 +62,8 @@ chmod 600 "$TMP"
 
 if [ "$SOURCE" = "/etc/mullvad-vpn/device.json" ]; then
   echo "Reading the Mullvad app device file (sudo may ask for your password)…"
+  # The file is read as root; the copy is deliberately written as the user.
+  # shellcheck disable=SC2024
   sudo cat "$SOURCE" > "$TMP"
 else
   cat "$SOURCE" > "$TMP"
