@@ -1438,9 +1438,12 @@ mod tests {
         assert_eq!(&greeting, b"hi");
         client.join().unwrap();
 
+        // After the disconnect nothing listens on the port any more. (Not
+        // checked by binding it again: on Linux the connection accepted
+        // above keeps the address busy for a while after it is closed.)
         drop((first, second));
         manager.disconnect().await;
-        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
     }
 
     #[tokio::test]
