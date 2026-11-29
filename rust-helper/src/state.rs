@@ -30,6 +30,19 @@ pub struct Device {
     pub source: Option<String>,
     #[serde(default)]
     pub source_mtime: Option<f64>,
+    /// This device is also used by another computer: it was sent from here
+    /// with "Send this device to another computer", or imported here.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shared: bool,
+    /// This device was created by another computer's helper and imported
+    /// here. Logging out only forgets it locally: revoking it would cut off
+    /// the computer it came from.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub imported: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -157,6 +170,8 @@ impl std::fmt::Debug for Device {
             .field("created", &self.created)
             .field("source", &self.source)
             .field("source_mtime", &self.source_mtime)
+            .field("shared", &self.shared)
+            .field("imported", &self.imported)
             .finish()
     }
 }

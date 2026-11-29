@@ -27,6 +27,12 @@ const SENT_COMMANDS = [
   "revokeDevice",
   "servers",
   "status",
+  "transfer_cancel",
+  "transfer_confirm",
+  "transfer_pick",
+  "transfer_receive",
+  "transfer_send",
+  "transfer_status",
   "use_app_device",
 ];
 
@@ -121,6 +127,8 @@ function helperErrorCodes(source) {
     /ApiError::\w+(?:\s*\{[^}]*\}|\([^)]*\))?\s*=>\s*"([A-Z][A-Z0-9_]+)"/g, // ApiError::code()
     /\bSelf::new\(\s*"([A-Z][A-Z0-9_]+)"/g,
     /pub const UNSUPPORTED_CODE: &str = "([A-Z][A-Z0-9_]+)"/g,
+    // transfer.rs names its failure codes as constants (Failure::new(TIMEOUT, ..)).
+    /\bconst [A-Z_]+: &str = "(TRANSFER_[A-Z0-9_]+)"/g,
   ];
   for (const pattern of patterns) {
     for (const match of source.matchAll(pattern)) codes.add(match[1]);
@@ -146,14 +154,19 @@ const EXTENSION_ONLY_CODES = [
   "HELPER_MISSING",
   "OBFUSCATION_UNSUPPORTED",
   "TIMEOUT",
+  "TRANSFER_UNSUPPORTED",
 ];
 
 /** Helper codes the extension reacts to by code (not only by message). */
 const SHARED_CODES = [
   "CREDENTIALS_LOCKED",
+  "INVALID_INPUT",
   "IP_VERSION_UNAVAILABLE",
   "OBFUSCATION_UNAVAILABLE",
+  "TRANSFER_INVALID_STATE",
+  "TRANSFER_PEER_GONE",
   "TUNNEL_FAILED",
+  "UNKNOWN_COMMAND",
   "UNKNOWN_OBFUSCATION",
   "UNSUPPORTED_IP_VERSION",
 ];
@@ -217,6 +230,18 @@ test("the helper's error set is pinned", (t) =>
       "PORT_ERROR",
       "PROFILE_ERROR",
       "RESPONSE_TOO_LARGE",
+      // Internal to the helper ("this side cancelled"); never reaches the
+      // extension, since the session is idle then.
+      "TRANSFER_CANCELLED",
+      "TRANSFER_IMPORT_FAILED",
+      "TRANSFER_INVALID_STATE",
+      "TRANSFER_LOGGED_IN",
+      "TRANSFER_NETWORK",
+      "TRANSFER_NOT_AVAILABLE",
+      "TRANSFER_PEER_GONE",
+      "TRANSFER_PROTOCOL",
+      "TRANSFER_REJECTED",
+      "TRANSFER_TIMEOUT",
       "TUNNEL_FAILED",
       "UNKNOWN_COMMAND",
       "UNKNOWN_OBFUSCATION",
@@ -275,7 +300,7 @@ test("enum values shared with the helper", (t) =>
     for (const platform of PLATFORMS) assert.ok(INSTALLERS[platform], platform);
     // Features listed in `ping`.
     const features = source.slice(source.indexOf("fn features()"), source.indexOf("fn credential_storage("));
-    assert.deepEqual([...features.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).sort(), ["app_device", "detect_account"]);
+    assert.deepEqual([...features.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).sort(), ["app_device", "detect_account", "transfer"]);
   }));
 
 test("credential backend ids and states shared with the helper", (t) =>
@@ -306,4 +331,49 @@ test("credential backend ids and states shared with the helper", (t) =>
     assert.equal(credentialStorageText({ backend: "file", state: "unavailable", preferred: "linux-secret-service" }).note,
       "Secret Service keyring not available");
     assert.equal(credentialStorageText({ backend: "macos-keychain", state: "pending" }).note, "waiting for access");
+  }));
+
+// "Send this device to another computer": the status fields and error
+// codes the extension reads (shared/transfer.js). Checked once the helper
+// dispatches the transfer commands.
+import { PHASES, ROLES, TRANSFER_PROTOCOL, transferErrorText } from "../../extension/shared/transfer.js";
+
+const TRANSFER_STATUS_FIELDS = ["role", "phase", "name", "peers", "peer", "code", "confirmed", "expires_in_ms", "error", "account"];
+const TRANSFER_ERROR_CODES = [
+  "TRANSFER_IMPORT_FAILED",
+  "TRANSFER_INVALID_STATE",
+  "TRANSFER_LOGGED_IN",
+  "TRANSFER_NETWORK",
+  "TRANSFER_NOT_AVAILABLE",
+  "TRANSFER_PEER_GONE",
+  "TRANSFER_PROTOCOL",
+  "TRANSFER_REJECTED",
+  "TRANSFER_TIMEOUT",
+];
+
+test("transfer status fields and error codes match the helper", (t) =>
+  withHelper(t, (source) => {
+    if (!source.includes('"transfer_status"')) {
+      t.skip("the helper has no transfer commands yet");
+      return;
+    }
+    for (const field of TRANSFER_STATUS_FIELDS) assert.match(source, new RegExp(`"${field}"`), field);
+    for (const value of [...ROLES, ...PHASES]) assert.match(source, new RegExp(`"${value}"`), value);
+    const sent = helperErrorCodes(source);
+    for (const code of TRANSFER_ERROR_CODES) {
+      assert.ok(sent.has(code), `helper does not send ${code}`);
+      assert.notEqual(transferErrorText(code, "raw"), "raw", `${code} has a text`);
+    }
+    // Every TRANSFER_* code the helper can send has a text (the internal
+    // "cancelled" one never reaches the extension).
+    for (const code of sent) {
+      if (!code.startsWith("TRANSFER_") || code === "TRANSFER_CANCELLED") continue;
+      assert.ok(TRANSFER_ERROR_CODES.includes(code), `${code} is new: give it a text`);
+    }
+    // `ping` reports the protocol version constant, and it is the one this
+    // extension speaks.
+    assert.match(source, /"transfer":\s*transfer::PROTOCOL_VERSION/, "ping announces the transfer version");
+    const version = /pub const PROTOCOL_VERSION: u8 = (\d+);/.exec(source);
+    assert.ok(version, "PROTOCOL_VERSION not found");
+    assert.equal(Number(version[1]), TRANSFER_PROTOCOL);
   }));

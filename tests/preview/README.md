@@ -27,7 +27,23 @@ every scenario.
 /?scenario=helper-missing
 /?scenario=settings-open
 /?scenario=split-rules
+/?scenario=transfer-receive-waiting
+/?scenario=transfer-send-intro
+/?scenario=transfer-send-empty
+/?scenario=transfer-send-peers
+/?scenario=transfer-verify
+/?scenario=transfer-verify-confirmed
+/?scenario=transfer-done
+/?scenario=transfer-failed
+/?scenario=device-shared
+/?scenario=device-imported
+/?scenario=transfer-old-helper
 ```
+
+The `transfer-*` scenarios show "Send this device to another computer";
+their buttons work against a canned session (pick a computer, confirm the
+code), but nothing leaves the page, and the status does not move on by
+itself (in the extension the service worker broadcasts each new status).
 
 Options, appended with `&`:
 

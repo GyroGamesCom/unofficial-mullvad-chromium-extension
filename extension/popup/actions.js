@@ -9,6 +9,7 @@ import {
   waitingForAuthorizationText,
 } from "../shared/platform.js";
 import { patchAffectsTunnel } from "../shared/settings.js";
+import { logoutQuestion } from "../shared/transfer.js";
 import { invalidSitesMessage, parseSites, siteUnchangedMessage } from "../shared/sites.js";
 import { $, showError, showNotice } from "./dom.js";
 import {
@@ -307,7 +308,7 @@ export async function onLogout() {
   const appMode = Boolean(state.account && state.account.source === "mullvad-app");
   const question = appMode
     ? "Stop using the Mullvad app device? The app's device will stay registered."
-    : "Log out and revoke this extension's Mullvad device?";
+    : logoutQuestion(state.account);
   if (!confirm(question)) return;
   setBusy(true);
   try {

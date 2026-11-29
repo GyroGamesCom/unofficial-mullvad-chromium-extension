@@ -25,6 +25,8 @@ mod secrets;
 mod socks;
 #[path = "../state.rs"]
 mod state;
+#[path = "../transfer.rs"]
+mod transfer;
 #[path = "../transport.rs"]
 mod transport;
 #[path = "../tunnel.rs"]
@@ -102,6 +104,12 @@ impl From<String> for HostError {
     }
 }
 
+impl From<transfer::Failure> for HostError {
+    fn from(failure: transfer::Failure) -> Self {
+        Self::new(failure.code, failure.message)
+    }
+}
+
 impl From<anyhow::Error> for HostError {
     fn from(error: anyhow::Error) -> Self {
         Self::new("ERROR", format!("{error:#}"))
@@ -118,6 +126,8 @@ struct Host {
     /// this process (so a device without IPv6 is not looked up again on
     /// every connect).
     device_checked: bool,
+    /// "Send this device to another computer" (see transfer.rs).
+    transfer: transfer::Transfer,
 }
 
 impl Host {
@@ -143,6 +153,7 @@ impl Host {
             tunnel: TunnelManager::new(),
             app_device_lock: None,
             device_checked: false,
+            transfer: transfer::Transfer::new(),
         }
     }
 
@@ -174,7 +185,7 @@ impl Host {
 
     /// What `ping` lists as supported, so the extension can adapt its UI.
     fn features() -> Vec<&'static str> {
-        let mut features = vec!["detect_account"];
+        let mut features = vec!["detect_account", "transfer"];
         if app_device::SUPPORTED {
             features.push("app_device");
         }
@@ -191,6 +202,13 @@ impl Host {
         // Pick up a credential-store answer that arrived after its timeout.
         self.vault.poll(&mut self.state).await;
         self.check_tunnel().await;
+        // Store a device received from another computer, if one arrived.
+        self.transfer_tick().await;
+        if matches!(command, "login" | "logout" | "use_app_device") {
+            // These replace the account or device a transfer is about.
+            self.transfer.cancel();
+            self.apply_share_revert().await;
+        }
         match command {
             "ping" => Ok(json!({
                 "version": HOST_VERSION,
@@ -213,6 +231,9 @@ impl Host {
                 // `connect` accepts these `obfuscation` values; "auto" runs
                 // the whole fallback sequence inside the helper.
                 "obfuscation_methods": obfuscation::Setting::ALL.map(obfuscation::Setting::as_str),
+                // Version of "Send this device to another computer" (the
+                // `transfer_*` commands); absent in older helpers.
+                "transfer": transfer::PROTOCOL_VERSION,
             })),
             "login" => self.login(args).await,
             "logout" => self.logout().await,
@@ -227,6 +248,16 @@ impl Host {
             "disconnect" => self.disconnect().await,
             "status" => Ok(self.status().await),
             "diagnose" => Ok(self.diagnose().await),
+            "transfer_receive" => self.transfer_receive(args).await,
+            "transfer_send" => self.transfer_send(args).await,
+            "transfer_pick" => self.transfer_pick(args),
+            "transfer_confirm" => self.transfer_confirm().await,
+            "transfer_cancel" => {
+                let status = self.transfer.cancel();
+                self.apply_share_revert().await;
+                Ok(status)
+            }
+            "transfer_status" => Ok(self.transfer.status()),
             other => Err(HostError::new(
                 "UNKNOWN_COMMAND",
                 format!("Unknown command: {other}"),
@@ -278,7 +309,9 @@ impl Host {
                 if let (Some(device), Some(token)) =
                     (self.state.device.clone(), self.state.access_token.clone())
                 {
-                    if let Some(device_id) = device.id {
+                    // A device imported from another computer is still that
+                    // computer's: only forget it here.
+                    if let (Some(device_id), false) = (device.id, device.imported) {
                         let _ = self.api.delete_device(&token, &device_id).await;
                     }
                 }
@@ -332,6 +365,24 @@ impl Host {
             }));
         }
 
+        if self
+            .state
+            .device
+            .as_ref()
+            .is_some_and(|device| device.imported)
+        {
+            // Revoking it would cut off the computer it was sent from.
+            self.tunnel.disconnect().await;
+            self.app_device_lock = None;
+            let store_warning = self.forget_local().await;
+            return Ok(json!({
+                "logged_out": true,
+                "warning": join_warnings([
+                    Some("This computer used a device sent from another computer. It was removed from this computer only; the other computer keeps using it.".to_string()),
+                    store_warning,
+                ])
+            }));
+        }
         let mut warning: Option<String> = unlock_error.map(|error| {
             format!(
                 "The device could not be revoked because the saved credentials were not readable: {}",
@@ -470,7 +521,25 @@ impl Host {
             "device_count": devices.len(),
             "max_devices": 5,
             "has_extension_device": own_present,
+            // The device is also used by another computer (sent from or
+            // imported on this one), and whether it was imported here.
+            "device_shared": self.device_shared(),
+            "device_imported": self.device_imported(),
         }))
+    }
+
+    fn device_shared(&self) -> bool {
+        self.state
+            .device
+            .as_ref()
+            .is_some_and(|device| device.shared || device.imported)
+    }
+
+    fn device_imported(&self) -> bool {
+        self.state
+            .device
+            .as_ref()
+            .is_some_and(|device| device.imported)
     }
 
     async fn app_account_payload(&self) -> Value {
@@ -485,6 +554,8 @@ impl Host {
             "has_extension_device": true,
             "source": "mullvad-app",
             "experimental": true,
+            "device_shared": false,
+            "device_imported": false,
             "app_connected": app_device::app_is_connected().await,
         })
     }
@@ -529,6 +600,172 @@ impl Host {
         };
         self.save().await;
         Ok(self.app_account_payload().await)
+    }
+
+    /// `transfer_receive {label}`: wait for another computer to send its
+    /// device. Only while logged out, so nothing here is replaced.
+    async fn transfer_receive(&mut self, args: &Value) -> Result<Value, HostError> {
+        if self.logged_in() {
+            return Err(HostError::new(
+                "TRANSFER_LOGGED_IN",
+                "This computer is logged in. Log out first to receive a device from another computer.",
+            ));
+        }
+        Ok(self.transfer.start_receive(transfer_label(args)).await?)
+    }
+
+    /// `transfer_send {label}`: look for computers in receive mode. Only
+    /// with the extension's own device (not the desktop app's); a login
+    /// that has not created its device yet creates it now, so there is
+    /// something to send.
+    async fn transfer_send(&mut self, args: &Value) -> Result<Value, HostError> {
+        let not_available = |message: &str| HostError::new("TRANSFER_NOT_AVAILABLE", message);
+        if self.state.device_source.as_deref() == Some("mullvad-app") {
+            return Err(not_available(
+                "The Mullvad desktop app's device cannot be sent to another computer.",
+            ));
+        }
+        if self.vault.is_locked() {
+            self.unlock().await?;
+        }
+        if self.state.account_number.is_none() {
+            return Err(not_available(
+                "Log in on this computer first, then send its device.",
+            ));
+        }
+        if transfer::TransferPayload::from_state(&self.state).is_none() {
+            let token = self.token(false).await?;
+            self.ensure_device(&token).await?;
+        }
+        if transfer::TransferPayload::from_state(&self.state).is_none() {
+            return Err(not_available("This computer has no device to send."));
+        }
+        Ok(self.transfer.start_send(transfer_label(args)))
+    }
+
+    fn transfer_pick(&mut self, args: &Value) -> Result<Value, HostError> {
+        let peer_id = args
+            .get("peer_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| HostError::new("INVALID_INPUT", "Missing peer id."))?;
+        Ok(self.transfer.pick(peer_id)?)
+    }
+
+    /// `transfer_confirm`: this computer's user says the codes match. On
+    /// the sending side the device is marked as shared before anything is
+    /// sent (and the mark is taken back if nothing leaves after all), so a
+    /// device that may be on another computer is never shown as unshared.
+    async fn transfer_confirm(&mut self) -> Result<Value, HostError> {
+        let sending = self.transfer.role() == transfer::Role::Send
+            && self.transfer.phase() == transfer::Phase::Verify
+            && !self.transfer.confirmed();
+        if !sending {
+            return Ok(self.transfer.confirm(None)?);
+        }
+        let Some(payload) = transfer::TransferPayload::from_state(&self.state) else {
+            self.transfer.cancel();
+            self.apply_share_revert().await;
+            return Err(HostError::new(
+                "TRANSFER_NOT_AVAILABLE",
+                "This computer no longer has a device to send.",
+            ));
+        };
+        let was_shared = self.device_shared();
+        if let Some(device) = self.state.device.as_mut() {
+            device.shared = true;
+        }
+        self.save().await;
+        self.transfer.mark_shared(!was_shared);
+        let result = self.transfer.confirm(Some(payload));
+        self.apply_share_revert().await;
+        Ok(result?)
+    }
+
+    /// Housekeeping for a running transfer, done at the start of every
+    /// command: store a received device, and take back the "shared" mark of
+    /// a send that ended before anything left this computer.
+    async fn transfer_tick(&mut self) {
+        self.apply_share_revert().await;
+        let Some(pending) = self.transfer.take_import() else {
+            return;
+        };
+        let generation = pending.generation();
+        let result = self.import_transferred(&pending.payload).await;
+        let stored = result.is_ok();
+        // Answers the sender at once; the full account details follow.
+        self.transfer.complete_import(pending, result);
+        if stored && Self::refresh_after_import() {
+            if let Ok(Ok(account)) =
+                tokio::time::timeout(IMPORT_REFRESH_WAIT, self.account_payload()).await
+            {
+                self.transfer.update_account(generation, account);
+            }
+        }
+    }
+
+    /// Whether an import fetches the account details right away (not in
+    /// unit tests, which must not reach the Mullvad API).
+    fn refresh_after_import() -> bool {
+        !cfg!(test)
+    }
+
+    async fn apply_share_revert(&mut self) {
+        if self.transfer.take_share_revert() {
+            if let Some(device) = self.state.device.as_mut() {
+                device.shared = false;
+            }
+            self.save().await;
+        }
+    }
+
+    /// Store a device received from another computer the way `login`
+    /// stores an account: through the vault (credential store or the file
+    /// fallback), without creating a device at the Mullvad API. The access
+    /// token is fetched later with the account number, like after a restart.
+    async fn import_transferred(
+        &mut self,
+        payload: &transfer::TransferPayload,
+    ) -> Result<Value, transfer::Failure> {
+        let failed = |message: &str| transfer::Failure::new(transfer::IMPORT_FAILED, message);
+        if self.logged_in() {
+            return Err(failed(
+                "The receiving computer was logged in meanwhile, so nothing was changed there.",
+            ));
+        }
+        payload.validate().map_err(|message| failed(&message))?;
+        let mut device = payload.to_device();
+        device.shared = true;
+        device.imported = true;
+        self.tunnel.disconnect().await;
+        self.app_device_lock = None;
+        let location = self.state.last_location.clone();
+        self.state = State {
+            account_number: Some(payload.account_number.clone()),
+            device: Some(device),
+            last_location: location,
+            ..State::default()
+        };
+        self.device_checked = false;
+        self.save().await;
+        log::info!("stored a device received from another computer");
+        Ok(self.offline_account_payload())
+    }
+
+    /// The `login` payload as far as it is known without the Mullvad API.
+    fn offline_account_payload(&self) -> Value {
+        let device = self.state.device.as_ref();
+        json!({
+            "logged_in": self.state.account_number.is_some(),
+            "masked_account": self.state.account_number.as_deref().map(state::mask_account),
+            "token_expiry": self.state.token_expiry,
+            "account_expiry": null,
+            "device_name": device.and_then(|device| device.name.clone()),
+            "device_count": null,
+            "max_devices": 5,
+            "has_extension_device": device.is_some(),
+            "device_shared": self.device_shared(),
+            "device_imported": self.device_imported(),
+        })
     }
 
     async fn servers(&mut self, args: &Value) -> Result<Value, HostError> {
@@ -1131,6 +1368,16 @@ where
             host.save().await;
         }
     }
+}
+
+/// How long an import waits for the account details from the Mullvad API
+/// before the status shows what is known without them.
+const IMPORT_REFRESH_WAIT: Duration = Duration::from_secs(10);
+
+/// The `label` argument of `transfer_receive`/`transfer_send` (sanitised by
+/// the transfer module).
+fn transfer_label(args: &Value) -> &str {
+    args.get("label").and_then(Value::as_str).unwrap_or("")
 }
 
 /// Join optional warnings into one message, or `None` if there are none.
@@ -2740,6 +2987,225 @@ mod tests {
         assert_eq!(value["logged_out"], true);
         assert!(store.raw("test-profile").is_none(), "store entry deleted");
         assert!(!host.logged_in());
+    }
+
+    // ------------------------------------------------------------------
+    // Send this device to another computer
+    // ------------------------------------------------------------------
+
+    /// Transfer sessions on loopback without discovery (peers are injected).
+    fn loopback_transfer() -> transfer::Transfer {
+        transfer::Transfer::with_options(transfer::Options {
+            discovery: false,
+            listen: Ipv4Addr::LOCALHOST,
+            timeout: transfer::SESSION_TIMEOUT,
+            accept: transfer::is_local_peer,
+        })
+    }
+
+    const TRANSFER_PEER: &str = "0011223344556677";
+    const SHARED_ACCOUNT: &str = "1234567890123456";
+
+    /// A logged-in host with a complete extension device.
+    async fn sending_host(name: &str, store: &std::sync::Arc<secrets::mock::MemoryStore>) -> Host {
+        let mut host = host_with_store(name, store).await;
+        host.transfer = loopback_transfer();
+        host.state.account_number = Some(SHARED_ACCOUNT.to_string());
+        host.state.device = Some(Device {
+            id: Some("transfer-device".to_string()),
+            name: Some("Brave Otter".to_string()),
+            private_key: STANDARD.encode([21u8; 32]),
+            public_key: app_device::public_key_for(&STANDARD.encode([21u8; 32])).ok(),
+            ipv4_address: Some("10.64.1.2/32".to_string()),
+            ipv6_address: Some("fc00:bbbb:bbbb:bb01::1:2/128".to_string()),
+            ..Device::default()
+        });
+        host.save().await;
+        host
+    }
+
+    async fn transfer_phase(host: &mut Host, phase: &str) -> Value {
+        for _ in 0..400 {
+            let status = host.handle("transfer_status", &json!({})).await.unwrap();
+            if status["phase"] == phase {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never reached {phase}: {}", host.transfer.status());
+    }
+
+    /// Sender and receiver hosts, both in `verify`.
+    async fn hosts_in_verify(
+        sender_store: &std::sync::Arc<secrets::mock::MemoryStore>,
+        receiver_store: &std::sync::Arc<secrets::mock::MemoryStore>,
+    ) -> (Host, Host) {
+        let mut sender = sending_host("transfer-sender", sender_store).await;
+        let mut receiver = host_with_store("transfer-receiver", receiver_store).await;
+        receiver.transfer = loopback_transfer();
+
+        let status = receiver
+            .handle("transfer_receive", &json!({ "label": "Chrome on Linux" }))
+            .await
+            .unwrap();
+        assert_eq!(status["phase"], "waiting");
+        let port = receiver.transfer.listen_port().unwrap();
+        let status = sender
+            .handle("transfer_send", &json!({ "label": "Brave on macOS" }))
+            .await
+            .unwrap();
+        assert_eq!(status["phase"], "discovering");
+        sender.transfer.inject_peer(
+            TRANSFER_PEER,
+            status["name"].as_str().unwrap(),
+            std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        );
+        sender
+            .handle("transfer_pick", &json!({ "peer_id": TRANSFER_PEER }))
+            .await
+            .unwrap();
+        let sent = transfer_phase(&mut sender, "verify").await;
+        let received = transfer_phase(&mut receiver, "verify").await;
+        assert_eq!(sent["code"], received["code"]);
+        (sender, receiver)
+    }
+
+    #[tokio::test]
+    async fn ping_advertises_transfer() {
+        let mut host = host().await;
+        let value = host.handle("ping", &json!({})).await.unwrap();
+        assert_eq!(value["transfer"], 1);
+        assert!(value["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("transfer")));
+        let status = host.handle("transfer_status", &json!({})).await.unwrap();
+        assert_eq!(status["role"], "idle");
+        assert_eq!(status["phase"], "idle");
+        assert_eq!(status["peers"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn transfer_commands_check_the_login_state() {
+        let mut host = host().await;
+        host.transfer = loopback_transfer();
+        // Logged out: nothing to send.
+        let error = error_code(host.handle("transfer_send", &json!({})).await);
+        assert_eq!(error, "TRANSFER_NOT_AVAILABLE");
+        // App-device mode: not this extension's device.
+        let mut app = app_mode_host().await;
+        let error = error_code(app.handle("transfer_send", &json!({})).await);
+        assert_eq!(error, "TRANSFER_NOT_AVAILABLE");
+        let error = error_code(app.handle("transfer_receive", &json!({})).await);
+        assert_eq!(error, "TRANSFER_LOGGED_IN");
+        // Logged in: no receiving.
+        host.state.account_number = Some(SHARED_ACCOUNT.to_string());
+        let error = error_code(host.handle("transfer_receive", &json!({})).await);
+        assert_eq!(error, "TRANSFER_LOGGED_IN");
+        let error = error_code(host.handle("transfer_pick", &json!({})).await);
+        assert_eq!(error, "INVALID_INPUT");
+        let error = error_code(host.handle("transfer_confirm", &json!({})).await);
+        assert_eq!(error, "TRANSFER_INVALID_STATE");
+    }
+
+    #[tokio::test]
+    async fn a_device_is_sent_and_imported_between_two_helpers() {
+        let sender_store = std::sync::Arc::new(secrets::mock::MemoryStore::default());
+        let receiver_store = std::sync::Arc::new(secrets::mock::MemoryStore::default());
+        let (mut sender, mut receiver) = hosts_in_verify(&sender_store, &receiver_store).await;
+
+        receiver
+            .handle("transfer_confirm", &json!({}))
+            .await
+            .unwrap();
+        let status = sender.handle("transfer_confirm", &json!({})).await.unwrap();
+        assert_eq!(status["confirmed"], true);
+        // Marked before anything leaves, and saved.
+        assert!(sender.state.device.as_ref().unwrap().shared);
+
+        let done = transfer_phase(&mut receiver, "done").await;
+        let account = &done["account"];
+        assert_eq!(account["logged_in"], true);
+        assert_eq!(account["masked_account"], "**** 3456");
+        assert_eq!(account["device_name"], "Brave Otter");
+        assert_eq!(account["device_shared"], true);
+        assert_eq!(account["device_imported"], true);
+        transfer_phase(&mut sender, "done").await;
+
+        // The receiver holds the same account and device, stored through
+        // the vault, without an access token (fetched later).
+        let device = receiver.state.device.clone().unwrap();
+        let original = sender.state.device.clone().unwrap();
+        assert_eq!(
+            receiver.state.account_number.as_deref(),
+            Some(SHARED_ACCOUNT)
+        );
+        assert_eq!(receiver.state.access_token, None);
+        assert_eq!(device.private_key, original.private_key);
+        assert_eq!(device.public_key, original.public_key);
+        assert_eq!(device.id, original.id);
+        assert_eq!(device.ipv4_address, original.ipv4_address);
+        assert_eq!(device.ipv6_address, original.ipv6_address);
+        assert!(device.imported && device.shared);
+        let stored = receiver_store.raw("test-profile").expect("stored");
+        assert!(stored.contains(SHARED_ACCOUNT));
+        assert!(stored.contains("\"device_imported\":true"));
+        let file =
+            std::fs::read_to_string(receiver.vault_dir_for_tests().join("state.json")).unwrap();
+        assert!(!file.contains(SHARED_ACCOUNT), "secrets are in the store");
+        assert!(file.contains("\"imported\": true"));
+        let ping = receiver.handle("ping", &json!({})).await.unwrap();
+        assert_eq!(ping["logged_in"], true);
+
+        // The sender keeps its device, marked as shared on disk.
+        assert!(original.shared && !original.imported);
+        let file =
+            std::fs::read_to_string(sender.vault_dir_for_tests().join("state.json")).unwrap();
+        assert!(file.contains("\"shared\": true"));
+
+        // Logging out where the device was imported only forgets it: with
+        // a token and a device id it would otherwise be revoked through
+        // the API.
+        receiver.state.access_token = Some("token".to_string());
+        let logout = receiver.handle("logout", &json!({})).await.unwrap();
+        assert_eq!(logout["logged_out"], true);
+        assert!(logout["warning"]
+            .as_str()
+            .unwrap()
+            .contains("other computer keeps using it"));
+        assert!(!receiver.logged_in());
+        assert!(receiver_store.raw("test-profile").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_send_takes_back_the_shared_mark() {
+        let sender_store = std::sync::Arc::new(secrets::mock::MemoryStore::default());
+        let receiver_store = std::sync::Arc::new(secrets::mock::MemoryStore::default());
+        let (mut sender, mut receiver) = hosts_in_verify(&sender_store, &receiver_store).await;
+        sender.handle("transfer_confirm", &json!({})).await.unwrap();
+        assert!(sender.state.device.as_ref().unwrap().shared);
+        // Cancelled before the receiver accepted: nothing was sent.
+        let idle = sender.handle("transfer_cancel", &json!({})).await.unwrap();
+        assert_eq!(idle["phase"], "idle");
+        assert!(!sender.state.device.as_ref().unwrap().shared);
+        let failed = transfer_phase(&mut receiver, "failed").await;
+        assert_eq!(failed["error"]["code"], "TRANSFER_REJECTED");
+        assert!(!receiver.logged_in());
+    }
+
+    #[tokio::test]
+    async fn login_cancels_a_running_transfer() {
+        let mut host = host().await;
+        host.transfer = loopback_transfer();
+        host.handle("transfer_receive", &json!({})).await.unwrap();
+        assert_eq!(host.transfer.status()["phase"], "waiting");
+        // Even a login that fails its input check ends the session.
+        let error = error_code(
+            host.handle("login", &json!({ "account_number": "x" }))
+                .await,
+        );
+        assert_eq!(error, "INVALID_ACCOUNT_INPUT");
+        assert_eq!(host.transfer.status()["phase"], "idle");
     }
 
     #[tokio::test]

@@ -56,8 +56,28 @@ describe("scenario data", () => {
       "helper-missing",
       "settings-open",
       "split-rules",
+      "transfer-receive-waiting",
+      "transfer-send-intro",
+      "transfer-send-empty",
+      "transfer-send-peers",
+      "transfer-verify",
+      "transfer-verify-confirmed",
+      "transfer-done",
+      "transfer-failed",
+      "device-shared",
+      "device-imported",
+      "transfer-old-helper",
     ]) {
       assert.ok(SCENARIOS[name], name);
+    }
+  });
+
+  test("transfer sessions use the service worker's status shape", () => {
+    const keys = ["role", "phase", "name", "peers", "peer", "code", "confirmed", "expiresInMs", "error"];
+    for (const [name, data] of Object.entries(SCENARIOS)) {
+      if (!data.transfer) continue;
+      for (const key of keys) assert.ok(key in data.transfer, `${name}: transfer.${key}`);
+      assert.ok(!("account" in data.transfer), `${name}: the account payload never reaches the popup`);
     }
   });
 

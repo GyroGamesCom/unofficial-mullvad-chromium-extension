@@ -372,6 +372,40 @@ address. It does not cover everything; see [Limitations](#limitations).
 - **Diagnostics** shows the helper's state; **Copy diagnostics** copies it
   for a bug report.
 
+### Send this device to another computer
+
+Use the same Mullvad account and WireGuard device on a second computer
+without typing the account number there. Both computers need this extension
+and a helper that supports it, and both must be on the same local network.
+
+1. On the second computer, open the popup (logged out) and click
+   **Receive from another computer**. It shows the name it is visible as.
+2. On the computer that is logged in, click **Send this device to another
+   computer** (in the account box), read what it means, click **Find the
+   other computer** and pick the second computer from the list.
+3. Both popups show the same six-digit code. Check that they match and
+   click **Codes match** on both computers.
+
+The two helpers then move the account number and the device record (its
+id, name, WireGuard key pair and tunnel addresses) directly between
+themselves, encrypted end to end; the access token is never sent (the
+second computer gets its own from the account number), nothing goes through
+a server, and the extension itself never sees the secrets. The code makes
+sure the two computers talk to each other and not to another device on the
+network that stepped in between. A session ends after five minutes. The
+popup may close while you walk between the computers; open it again and it
+picks up where it was. The browser keeps the transfer going with the popup
+closed, so the second computer finishes even if nobody looks.
+
+Afterwards both computers use **one** Mullvad device (see
+[Limitations](#limitations)). The account box says so on both. On the
+computer the device came from, **Log out and revoke device** revokes it for
+both computers. On the computer that received it, the button is just **Log
+out** and removes the device from that computer only; the other computer
+keeps using it. Not available in app-device mode; a logged-in profile that
+has not connected yet creates its device first, which needs a free device
+slot.
+
 ### UTC time zone launcher
 
 Websites can read your computer's time zone, and the VPN does not change it.
@@ -467,6 +501,21 @@ reports.
   average the noise out across several frames of the same site, and can
   detect that values were altered. It applies in incognito windows whenever
   the browser's **Allow in incognito** is on for the extension.
+- **A device sent to another computer is shared, not copied.** After
+  [Send this device to another computer](#send-this-device-to-another-computer)
+  both computers use the same WireGuard key. If both connect to the same
+  Mullvad server at the same time, the connections interrupt each other;
+  choose different locations. Logging out on the computer the device came
+  from, or revoking the device in the device list on either computer, cuts
+  off the other one too; logging out on the computer that received it only
+  removes it there.
+- **Receiving needs an incoming connection.** The receiving computer's
+  firewall (the macOS application firewall, Windows Defender Firewall) may
+  ask whether to allow the helper to accept incoming connections; the
+  transfer only works when it is allowed. It works only between computers
+  on the same local network: the receiving helper accepts connections only
+  from local (private, link-local or loopback) addresses, and its
+  announcements do not cross routers.
 - **Unsigned and unaudited.** The macOS helper is ad-hoc signed, not
   notarized; the Windows helper is not code-signed. Nobody has audited the
   code. Read it before trusting it with your account.
@@ -496,13 +545,26 @@ reports.
   pins. With **Prefer my country** and an automatic location, the helper
   also asks `am.i.mullvad.net` for your country. There is no analytics or
   telemetry.
+- **Local network:** only while a computer is in **Receive from another
+  computer** mode (at most five minutes), its helper announces it on the local
+  network with small UDP multicast and broadcast messages under a short name
+  such as "Brave on macOS · 4F2A" (the browser, the system and a random tag;
+  never the host or user name) and listens on a TCP port for local
+  addresses only. The sending computer only listens for these announcements.
+  After both codes are confirmed, the sender's helper sends the account
+  number and the device record (id, name, WireGuard key pair, tunnel
+  addresses; never the access token) to the receiver's helper, encrypted end
+  to end. Nothing is announced or accepted outside such a session. Details:
+  [`rust-helper/README.md`](rust-helper/README.md).
 - The extension does not read page content. It reads the current tab's
   address only for **This site**. With **Fingerprint protection** on, its
   page script runs inside every page and changes the values the page reads
   (see [Fingerprint protection](#fingerprint-protection)); it collects
   nothing from the page, stores nothing and sends nothing.
 - **Log out and revoke device** revokes the device the extension created and
-  deletes the profile's credential-store entry. The uninstaller's purge option
+  deletes the profile's credential-store entry. A device that was sent to
+  another computer stops working there too. On a computer that received its
+  device from another one, **Log out** only deletes the local copy. The uninstaller's purge option
   removes everything (see [Uninstall](#uninstall)).
 - The helper logs to standard error, which the browser receives; no log file
   is written. Start the browser from a terminal (macOS, Linux) or with

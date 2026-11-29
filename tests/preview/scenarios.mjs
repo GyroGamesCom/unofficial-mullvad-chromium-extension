@@ -16,6 +16,10 @@
 //   progressAgeMs for a connecting state: how long the attempt has run
 //   timeZone      the time zone the popup sees (Intl), so the preview does
 //                 not depend on the machine's zone
+//   transfer      the "Send this device to another computer" session the
+//                 popup finds when it opens (the service worker's status,
+//                 see extension/shared/transfer.js), or null for none
+//   click         ids of buttons to click after rendering
 
 export const EXIT_IPV4 = "203.0.113.42";
 export const EXIT_IPV6 = "2001:db8::42";
@@ -138,6 +142,7 @@ export const BASE = {
       obfuscationModes: ["auto", "off", "shadowsocks", "udp2tcp", "quic", "lwo"],
       helperAuto: true,
       appDevice: true,
+      transfer: true,
     },
     progress: null,
   },
@@ -171,10 +176,31 @@ export const BASE = {
     { id: "device-0002", name: "Sample Device", created: "2025-06-01T00:00:00Z", is_extension_device: false },
   ],
   open: [],
+  click: [],
+  transfer: null,
   currentUrl: "https://www.example.com/",
   helperMissing: false,
   progressAgeMs: 0,
   timeZone: "UTC",
+};
+
+// "Send this device to another computer". Computer names are the
+// helper's: the label the extension sends plus a short random tag.
+const TRANSFER = {
+  role: "send",
+  phase: "discovering",
+  name: "Brave on macOS · 4F2A",
+  peers: [],
+  peer: null,
+  code: null,
+  confirmed: false,
+  expiresInMs: 263000,
+  error: null,
+};
+
+const LOGGED_OUT = {
+  account: null,
+  vpn: { status: "disconnected" },
 };
 
 export const SCENARIOS = {
@@ -253,6 +279,90 @@ export const SCENARIOS = {
       },
     },
     open: ["settingsDetails"],
+  },
+  "transfer-receive-waiting": {
+    description: "Logged out, waiting to receive a device from another computer",
+    state: LOGGED_OUT,
+    transfer: { ...TRANSFER, role: "receive", phase: "waiting", name: "Chrome on Linux · 9C1B" },
+    currentUrl: null,
+  },
+  "transfer-send-intro": {
+    description: "Before sending this device: what it means",
+    state: {},
+    click: ["sendDevice"],
+  },
+  "transfer-send-empty": {
+    description: "Looking for the other computer, none found yet",
+    state: {},
+    transfer: TRANSFER,
+  },
+  "transfer-send-peers": {
+    description: "Pick the other computer from the list",
+    state: {},
+    transfer: {
+      ...TRANSFER,
+      peers: [
+        { id: "peer-0001", name: "Chrome on Linux · 9C1B" },
+        { id: "peer-0002", name: "Edge on Windows · 7D30" },
+      ],
+    },
+  },
+  "transfer-verify": {
+    description: "Both computers show the same code",
+    state: {},
+    transfer: { ...TRANSFER, phase: "verify", peer: { name: "Chrome on Linux · 9C1B" }, code: "482 913", expiresInMs: 221000 },
+  },
+  "transfer-verify-confirmed": {
+    description: "Code confirmed here, waiting for the other computer",
+    state: LOGGED_OUT,
+    transfer: {
+      ...TRANSFER,
+      role: "receive",
+      phase: "verify",
+      name: "Chrome on Linux · 9C1B",
+      peer: { name: "Brave on macOS · 4F2A" },
+      code: "482 913",
+      confirmed: true,
+      expiresInMs: 208000,
+    },
+    currentUrl: null,
+  },
+  "transfer-done": {
+    description: "Received: this computer now uses the same account and device",
+    state: { account: { device_shared: true } },
+    transfer: {
+      ...TRANSFER,
+      role: "receive",
+      phase: "done",
+      name: "Chrome on Linux · 9C1B",
+      peer: { name: "Brave on macOS · 4F2A" },
+      expiresInMs: null,
+      accountApplied: true,
+    },
+  },
+  "transfer-failed": {
+    description: "The transfer timed out",
+    state: {},
+    transfer: {
+      ...TRANSFER,
+      phase: "failed",
+      peer: { name: "Chrome on Linux · 9C1B" },
+      expiresInMs: null,
+      error: { code: "TRANSFER_TIMEOUT", message: "The session expired." },
+    },
+  },
+  "device-shared": {
+    description: "Logged in on the computer a shared device was sent from",
+    state: { account: { device_shared: true, device_imported: false } },
+  },
+  "device-imported": {
+    description: "Logged in with a device received from another computer",
+    state: { account: { device_shared: true, device_imported: true } },
+  },
+  "transfer-old-helper": {
+    description: "Login view with a helper that cannot receive a device",
+    state: { ...LOGGED_OUT, helper: { transfer: false } },
+    currentUrl: null,
   },
 };
 

@@ -38,6 +38,7 @@ test("pure modules load without a chrome global", async () => {
     "background/vpn-state.js",
     "background/fingerprint-status.js",
     "popup/format.js",
+    "shared/transfer.js",
   ]) {
     const code = fs
       .readFileSync(path.join(EXT, rel), "utf8")

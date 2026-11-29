@@ -43,6 +43,26 @@ export async function useAppDevice() {
   return account;
 }
 
+/**
+ * Take over the account another computer sent ("Send this device to
+ * another computer"): `account` is the `login` payload from the helper's
+ * finished receive. The same as a successful login from here on.
+ */
+export async function adoptTransferredAccount(account) {
+  session.operationEpoch += 1;
+  cancelTunnelReconnect();
+  clearReconnectTimer();
+  session.reconnecting = false;
+  session.reconnectAttempts = 0;
+  session.desiredConnected = false;
+  state.account = account;
+  resetDeviceInfo(); // another device now; learnt again from `diagnose`
+  await applyDisconnectedProxyState();
+  await persist();
+  broadcast();
+  return account;
+}
+
 export async function logout() {
   session.operationEpoch += 1;
   cancelTunnelReconnect();

@@ -48,6 +48,7 @@ state.helper = {
   helperPlatform: scenario.helperMissing ? null : platform,
   browserPlatform: platform,
   appDevice: platform !== "windows" && state.helper.appDevice !== false,
+  transfer: scenario.helperMissing ? null : state.helper.transfer !== false,
 };
 if (state.credentials.storage) {
   state.credentials.storage = {
@@ -65,6 +66,36 @@ if (state.vpn.status === "connecting") {
     startedAt: now - (scenario.progressAgeMs || 0),
     stepStartedAt: now - (scenario.progressAgeMs || 0),
   };
+}
+
+/** The "Send this device to another computer" session (the helper's). */
+const IDLE_TRANSFER = {
+  role: "idle",
+  phase: "idle",
+  name: null,
+  peers: [],
+  peer: null,
+  code: null,
+  confirmed: false,
+  expiresInMs: null,
+  error: null,
+};
+let transfer = structuredClone(scenario.transfer || IDLE_TRANSFER);
+const LABEL = "Brave on " + { macos: "macOS", linux: "Linux", windows: "Windows" }[platform] + " · 4F2A";
+
+function transferAnswer(type, message) {
+  if (state.helper.transfer === false) {
+    return { ok: false, error: { code: "TRANSFER_UNSUPPORTED", message: "Update the helper." } };
+  }
+  const base = { ...IDLE_TRANSFER, name: LABEL, expiresInMs: 300000 };
+  if (type === "transferReceive") transfer = { ...base, role: "receive", phase: "waiting" };
+  else if (type === "transferSend") transfer = { ...base, role: "send", phase: "discovering" };
+  else if (type === "transferPick") {
+    const peer = transfer.peers.find((item) => item.id === message.peerId);
+    transfer = { ...transfer, phase: "verify", peers: [], peer: { name: peer ? peer.name : "Other computer" }, code: "482 913" };
+  } else if (type === "transferConfirm") transfer = { ...transfer, confirmed: true };
+  else if (type === "transferCancel") transfer = structuredClone(IDLE_TRANSFER);
+  return { ok: true, transfer: structuredClone(transfer) };
 }
 
 /** Whether the preview "granted" access to every site (permissions.request). */
@@ -95,7 +126,7 @@ function diagnose() {
 /** The service worker's answer to one popup message (see background/router.js). */
 function answer(message) {
   const type = message && message.type;
-  const needsHelper = ["ping", "sync", "diagnose", "servers", "devices", "account", "connect"];
+  const needsHelper = ["ping", "sync", "diagnose", "servers", "devices", "account", "connect", "transferStatus"];
   if (scenario.helperMissing && needsHelper.includes(type)) return helperMissingError();
   switch (type) {
     case "getState":
@@ -109,6 +140,7 @@ function answer(message) {
           platform,
           features: platform === "windows" ? ["detect_account"] : ["detect_account", "app_device"],
           obfuscation_methods: state.helper.obfuscationMethods,
+          ...(state.helper.transfer ? { transfer: 1 } : {}),
         },
       };
     case "account":
@@ -137,6 +169,13 @@ function answer(message) {
       state.vpn = merge(state.vpn, merge(BASE.state.vpn, SCENARIOS.connected.state.vpn));
       state.progress = null;
       return { ok: true, state: structuredClone(state) };
+    case "transferStatus":
+    case "transferReceive":
+    case "transferSend":
+    case "transferPick":
+    case "transferConfirm":
+    case "transferCancel":
+      return transferAnswer(type, message);
     case "disconnect":
     case "cancelConnect":
       state.vpn = structuredClone(BASE.state.vpn);
@@ -244,13 +283,18 @@ Object.defineProperty(window, "chrome", {
   writable: true,
 });
 
-// Open the requested <details> once the popup has rendered.
-if (scenario.open.length) {
+// Open the requested <details> and click the requested buttons once the
+// popup has rendered.
+if (scenario.open.length || scenario.click.length) {
   window.addEventListener("load", () => {
     setTimeout(() => {
       for (const id of scenario.open) {
         const node = document.getElementById(id);
         if (node) node.open = true;
+      }
+      for (const id of scenario.click) {
+        const node = document.getElementById(id);
+        if (node) node.click();
       }
     }, 50);
   });

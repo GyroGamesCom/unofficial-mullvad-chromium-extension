@@ -40,9 +40,17 @@ wireguard-netstack = "0.3.0"
 # revision; unlike gotatun 0.2 (inside wireguard-netstack) it exposes
 # `TimerParams`, which LWO v2 needs (see docs/obfuscation.md).
 gotatun = { version = "0.10.3", default-features = false, features = ["aws-lc-rs"] }
-# 1 MiB socket buffers for the WireGuard UDP socket.
-socket2 = "0.6"
+# 1 MiB socket buffers for the WireGuard UDP socket; address reuse ("all")
+# for the transfer discovery socket shared by several helpers.
+socket2 = { version = "0.6", features = ["all"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
+# SHA-256, HKDF and ChaCha20-Poly1305 for "Send this device to another
+# computer" (src/transfer.rs). Already linked through gotatun and rustls;
+# this only names it.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+# Wiping secrets of a transfer from memory. Already in the tree through
+# x25519-dalek.
+zeroize = "1"
 # Credential-store API. Each platform store is a separate crate (keyring v4
 # layout); only the stores this build supports are linked.
 keyring-core = "1.1"

@@ -2417,6 +2417,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
+ "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
  "chrono",
@@ -2451,6 +2452,7 @@ dependencies = [
  "wireguard-netstack",
  "x25519-dalek",
  "zbus-secret-service-keyring-store",
+ "zeroize",
 ]
 
 [[package]]
