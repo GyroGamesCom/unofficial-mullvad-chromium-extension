@@ -107,6 +107,12 @@ pub struct SecretBundle {
     /// Private key from `app-device.json` (copy of the desktop app's key).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_device_private_key: Option<String>,
+    /// The device in `state.json` was imported from another computer (see
+    /// `transfer.rs`). Kept with the key so that a profile recovered from
+    /// the store after a damaged `state.json` still knows not to revoke it
+    /// on logout. Older helpers ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub device_imported: bool,
 }
 
 impl std::fmt::Debug for SecretBundle {
@@ -122,6 +128,7 @@ impl std::fmt::Debug for SecretBundle {
                 "app_device_private_key",
                 &redacted(&self.app_device_private_key),
             )
+            .field("device_imported", &self.device_imported)
             .finish()
     }
 }
@@ -139,6 +146,7 @@ impl SecretBundle {
                 .map(|device| device.private_key.clone())
                 .filter(|key| !key.is_empty()),
             app_device_private_key: app_device_key.filter(|key| !key.is_empty()),
+            device_imported: state.device.as_ref().is_some_and(|device| device.imported),
         }
     }
 
@@ -157,6 +165,10 @@ impl SecretBundle {
         state.access_token = self.access_token.clone();
         if let Some(device) = state.device.as_mut() {
             device.private_key = self.device_private_key.clone().unwrap_or_default();
+            if self.device_imported {
+                device.imported = true;
+                device.shared = true;
+            }
         }
     }
 
@@ -421,6 +433,8 @@ impl Vault {
                     state.device = Some(state::Device {
                         public_key: app_device::public_key_for(&key).ok(),
                         private_key: key,
+                        imported: bundle.device_imported,
+                        shared: bundle.device_imported,
                         ..state::Device::default()
                     });
                 }
@@ -1961,6 +1975,7 @@ mod tests {
             access_token: Some("t".repeat(512)),
             device_private_key: Some(DEVICE_KEY.to_string()),
             app_device_private_key: Some(APP_KEY.to_string()),
+            device_imported: true,
         };
         let raw = serde_json::to_string(&bundle).unwrap();
         assert!(
@@ -2077,6 +2092,33 @@ mod tests {
         );
     }
 
+    /// A device imported from another computer must stay marked as
+    /// imported after a damaged `state.json`, or the next logout would
+    /// revoke it for the computer it came from.
+    #[tokio::test]
+    async fn damaged_state_file_keeps_the_imported_mark() {
+        let dir = state::unique_test_dir("secrets-damaged-imported");
+        let store = Arc::new(MemoryStore::default());
+        let mut state = State {
+            account_number: Some(ACCOUNT.into()),
+            device: Some(state::Device {
+                private_key: DEVICE_KEY.into(),
+                imported: true,
+                shared: true,
+                ..state::Device::default()
+            }),
+            ..State::default()
+        };
+        vault(&dir, &store).save(&state).await;
+        assert!(stored(&store).unwrap().device_imported);
+
+        std::fs::write(dir.join("state.json"), "{\"device\": {\"id\": tru").unwrap();
+        state = vault(&dir, &store).load().await;
+        let device = state.device.expect("device key recovered");
+        assert_eq!(device.private_key, DEVICE_KEY);
+        assert!(device.imported && device.shared);
+    }
+
     #[tokio::test]
     async fn damaged_state_file_with_a_locked_store_waits_for_it() {
         let dir = state::unique_test_dir("secrets-damaged-locked");
@@ -2135,6 +2177,7 @@ mod tests {
             access_token: Some(TOKEN.into()),
             device_private_key: Some(DEVICE_KEY.into()),
             app_device_private_key: Some(APP_KEY.into()),
+            device_imported: true,
         };
         let text = format!("{bundle:?} {:?}", Known::Holds(bundle.clone()));
         for secret in [ACCOUNT, TOKEN, DEVICE_KEY, APP_KEY] {

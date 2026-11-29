@@ -11,8 +11,10 @@ import {
   computerName,
   importCommand,
 } from "../shared/platform.js";
+import { UPDATE_HELPER_TEXT, deviceSharedText } from "../shared/transfer.js";
 import { renderDevices } from "./devices-view.js";
 import { $, showError } from "./dom.js";
+import { renderTransfer } from "./transfer-view.js";
 import {
   badgeFor,
   connectedDetail,
@@ -40,6 +42,7 @@ import {
   setBusyFlag,
   setState,
   state,
+  transferUi,
 } from "./store.js";
 
 /**
@@ -67,6 +70,8 @@ export function setBusy(value) {
   $("detectAccount").disabled = value;
   $("useAppDevice").disabled = value;
   $("logoutButton").disabled = value;
+  $("sendDevice").disabled = value;
+  $("receiveDevice").disabled = value;
   $("refreshServers").disabled = value;
   $("saveSites").disabled = value;
   $("exportSites").disabled = value;
@@ -204,9 +209,16 @@ function renderAccount() {
   $("ipv6Note").hidden = !note;
   $("ipv6Note").textContent = note || "";
   $("devicesDetails").hidden = appMode;
+  // In app-device mode the desktop app's device is what is sent.
+  renderTransferEntry("send", true);
+  const sharedNote = deviceSharedText(account);
+  $("deviceSharedNote").hidden = !sharedNote;
+  $("deviceSharedNote").textContent = sharedNote;
   $("logoutButton").textContent = appMode
     ? "Stop using app device"
-    : "Log out and revoke device";
+    : account && account.device_imported
+      ? "Log out"
+      : "Log out and revoke device";
 
   if (appMode) {
     $("accountMasked").textContent = "Mullvad desktop app";
@@ -419,13 +431,32 @@ export function renderSiteBox() {
   $("siteBypassVpn").disabled = busy || !canBypass;
 }
 
+/**
+ * The "Send this device…" (main view) or "Receive from another computer"
+ * (login view) button, or the hint to update a helper without the
+ * transfer commands.
+ */
+function renderTransferEntry(role, offered) {
+  const supported = !(state.helper && state.helper.transfer === false);
+  const button = role === "send" ? $("sendDevice") : $("receiveDevice");
+  const hint = role === "send" ? $("sendUnsupported") : $("receiveUnsupported");
+  button.hidden = !offered || !supported;
+  hint.hidden = !offered || supported;
+  hint.textContent = offered && !supported ? UPDATE_HELPER_TEXT : "";
+}
+
 export function render() {
   if (!state) return;
   const loggedIn = Boolean(state.account && state.account.logged_in);
+  const transferring = Boolean(transferUi);
   renderPlatform();
-  $("loginView").hidden = loggedIn;
-  $("mainView").hidden = !loggedIn;
+  // The transfer view replaces both views while it is open.
+  $("transferView").hidden = !transferring;
+  $("loginView").hidden = loggedIn || transferring;
+  $("mainView").hidden = !loggedIn || transferring;
+  if (transferring) renderTransfer(transferUi);
   if (!loggedIn) {
+    renderTransferEntry("receive", true);
     $("loginLockdown").hidden = !(state.settings && state.settings.lockdown);
     $("loginFingerprint").hidden = !(state.settings && state.settings.fingerprintProtection);
   }

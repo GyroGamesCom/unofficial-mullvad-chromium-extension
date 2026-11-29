@@ -28,3 +28,13 @@ export function setBusyFlag(value) {
 export function setCurrentDomain(value) {
   currentDomain = value;
 }
+
+/**
+ * The transfer view ("Send this device to another computer"), or null
+ * while it is not shown: `{role, intro, status, error, pending}` (see
+ * transfer.js).
+ */
+export let transferUi = null;
+export function setTransferUi(value) {
+  transferUi = value;
+}

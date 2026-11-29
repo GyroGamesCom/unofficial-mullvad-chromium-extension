@@ -29,6 +29,7 @@ export function credentialsLockedReason() {
 }
 
 import { credentialsLockedText } from "../shared/credentials.js";
+import { SHARED_DEVICE_CHANGED_TEXT } from "../shared/transfer.js";
 import {
   obfuscationPlan,
   unsupportedObfuscationMessage,
@@ -321,6 +322,12 @@ export async function scheduleReconnect(reason, force = false) {
       if (isSettingsError(error)) {
         // Same settings, same answer: stop and let the user change them.
         await failClosed(error.message, "Mullvad VPN: check the settings");
+        return;
+      }
+      if (error.code === "SHARED_DEVICE_CHANGED") {
+        // A device received from another computer got a new key there.
+        // Retrying cannot help; it has to be sent again.
+        await failClosed(error.message || SHARED_DEVICE_CHANGED_TEXT, "Mullvad VPN: send the device again");
         return;
       }
       const delay = reconnectDelay(session.reconnectAttempts);

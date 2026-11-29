@@ -35,6 +35,7 @@ src/dial.rs           Address selection for SOCKS5 domain targets (IPv4/IPv6)
 src/state.rs          Per-profile state and the app-device lock
 src/secrets.rs        Credential stores, migration and file fallback
 src/app_device.rs     Mullvad desktop app device and CLI, per platform
+src/transfer.rs       Send this device to another computer on the LAN
 src/le_root_cert.pem  Pinned root certificate for api.mullvad.net
 src/loopback_tests.rs Offline end-to-end tests with two WireGuard peers
 src/main.rs           Standalone prototype binary (not shipped)
@@ -155,7 +156,12 @@ Not verified against real relays:
 - relay-hosted Shadowsocks, UDP-over-TCP, QUIC, LWO (including LWO v2's
   timers) and the `auto` race;
 - any use of the Linux or Windows helper with a real browser: they are
-  built, linted and unit-tested in CI only.
+  built, linted and unit-tested in CI only;
+- sending a device between two real computers: discovery by multicast and
+  broadcast, firewall prompts (macOS asks whether the helper may accept
+  incoming connections, Windows Defender Firewall about the listening port)
+  and networks that isolate clients. The protocol is tested over
+  `127.0.0.1` with discovery injected.
 
 Not implemented:
 
@@ -264,7 +270,7 @@ One helper process serves one browser profile (`PROFILE_ERROR` for another).
 Commands: `ping`, `login`, `logout`,
 `account`, `servers`, `detect_account`, `use_app_device`, `devices`,
 `revoke_device` (also `revokeDevice`), `connect`, `disconnect`, `status`,
-`diagnose`. New fields are only ever added, so an older extension ignores
+`diagnose`, and the `transfer_*` commands below. New fields are only ever added, so an older extension ignores
 them and the extension checks `ping` before using a newer capability.
 
 When the browser starts the helper (its first argument is the caller's
@@ -274,7 +280,8 @@ exists. The installers delete the file and wait for it to reappear, to
 confirm that the loaded extension reaches the helper.
 
 - `ping`: `version`, `platform` (`macos` | `linux` | `windows`), `features`
-  (`detect_account`, and `app_device` where app-device mode works),
+  (`detect_account`, `transfer`, and `app_device` where app-device mode
+  works), `transfer` (protocol version of the `transfer_*` commands, `1`),
   `credential_backends` (preferred first, `file` last), `credentials_locked`
   and `obfuscation_methods` (the accepted `obfuscation` values; a helper
   without this field accepts only `off` and `shadowsocks`, and the extension
@@ -300,6 +307,28 @@ confirm that the loaded extension reaches the helper.
   `detail`, `rejected`, `lookup_errors`, `last_lookup_error`).
 - `connect` and `status` still include `bridge`, always `null`, because older
   extensions read it.
+- `login` and `account` include `device_shared` (the device was sent from
+  or imported on this computer; in app-device mode: the desktop app's
+  device was sent from here), `device_imported` (imported here),
+  `device_desktop_app` (the imported device is a desktop app's device on
+  the computer it came from) and `device_changed` (the imported device's
+  key at Mullvad is no longer the one held here).
+- "Send this device to another computer": `transfer_receive {label}` (only
+  while logged out, else `TRANSFER_LOGGED_IN`), `transfer_send {label}`
+  (the extension's own device, or in app-device mode the desktop app's
+  device; `TRANSFER_NOT_AVAILABLE` with the reason in `message` when there
+  is nothing to send; a login without a device yet creates it first),
+  `transfer_pick {peer_id}`,
+  `transfer_confirm`, `transfer_cancel` and `transfer_status`. Each returns
+  `{role, phase, name, peers, peer, code, confirmed, expires_in_ms, error,
+  account}`; see `src/transfer.rs` for the phases and the wire protocol.
+  Failure codes: `TRANSFER_TIMEOUT` (5 minutes), `TRANSFER_REJECTED`,
+  `TRANSFER_PEER_GONE`, `TRANSFER_PROTOCOL`, `TRANSFER_IMPORT_FAILED`;
+  commands out of turn fail with `TRANSFER_INVALID_STATE`, a port that
+  cannot be opened with `TRANSFER_NETWORK`. `login`, `logout` and
+  `use_app_device` cancel a running transfer. A received device is stored
+  when the host handles its next command, so the extension polls
+  `transfer_status` while a transfer runs.
 
 Error codes with extra fields or non-obvious meaning:
 
@@ -317,6 +346,10 @@ Error codes with extra fields or non-obvious meaning:
   after which `auto` moves on to its race; location, IP-version and
   credential errors end the request.
 - `APP_DEVICE_UNSUPPORTED`: app-device mode on a platform without it.
+- `SHARED_DEVICE_CHANGED` (`connect`): the device was received from another
+  computer and its key at Mullvad has changed there (for a desktop app's
+  device: the app replaced its key). Not retryable; the device has to be
+  sent again. The helper leaves it untouched; `logout` only forgets it.
 
 ## Security
 
@@ -376,6 +409,58 @@ no other process can take over the port.
 - The connectivity check after connecting is a TCP connection to the relay's
   in-tunnel config service (`10.64.0.1:1337`), as in Mullvad's client; no
   payload is sent.
+
+### Sending a device to another computer
+
+The receiving helper announces a random id, the label from the extension
+plus four random hex digits, and an ephemeral TCP port, once a second, to
+`239.255.77.77:47823` (IPv4 multicast, TTL 1, on every up, multicast-capable,
+non-point-to-point interface with a private or link-local address; on
+Windows the default interface) and to the limited broadcast address. No
+host name, user name or other identifying detail is sent. The sender
+listens on that port only while it is looking for receivers. The receiver
+accepts TCP connections only from loopback, RFC 1918, link-local and IPv6
+unique-local addresses, one at a time; a connection that fails before the
+code is shown is dropped and the receiver keeps waiting.
+
+Pairing: the sender commits to its X25519 key and nonce (SHA-256) before it
+sees the receiver's, then reveals them; HKDF-SHA256 over the shared secret
+with the hash of the whole exchange as salt gives one ChaCha20-Poly1305 key
+per direction and a uniformly distributed 6-digit code that both users
+compare. The account number and the device (key, id, name, addresses) are
+sent only after both users have confirmed; the access token is not sent.
+A computer that imported a device does not revoke it on logout, and never
+revokes it when another account logs in there.
+
+The helper never rotates a device's WireGuard key. Both computers then use
+one Mullvad device: if it is revoked (from either computer, the Mullvad app
+or the website), each helper forgets it the next time it reads the device
+list and creates a new device of its own on the next connect.
+
+A computer that imported a device compares it with the account's device
+list on every `connect` (a device of its own only once per process). If the
+record with its id has a different public key, the computer it came from
+replaced the key: `connect` fails with `SHARED_DEVICE_CHANGED`, and the
+device list never overwrites the stored public key, so the stored key pair
+stays consistent and nothing is created, re-keyed or revoked at the API.
+
+In app-device mode the helper sends the desktop app's device. That mode
+stores no account number, so the helper reads it from `mullvad account
+get`; the device (id, name, key pair, addresses) is the copy the profile
+holds (`state.json` plus `device_private_key` in the credential-store
+entry). Before sending, and again when the user confirms the code, it asks
+the CLI whether the app is logged in and whether `mullvad tunnel get` still
+reports the public key of that copy (falling back to the age of the app's
+device file, as `connect` does). A stale copy is refused with
+`TRANSFER_NOT_AVAILABLE` instead of being re-imported, because that needs
+the administrator or polkit prompt that `connect` shows. A copy without a
+device id is refused too, since the receiver needs the id to notice a
+replaced key. The payload then carries `"desktop_app": true`; it is only
+written when true, and helpers built before the field ignore it (unknown
+payload fields are skipped), so they import such a device as an ordinary
+one. The receiver stores it as an ordinary imported device (not app-device
+mode), on any platform. The sending profile keeps its `shared` mark when
+`connect` copies the same app device again after a key change.
 
 ### Robustness
 

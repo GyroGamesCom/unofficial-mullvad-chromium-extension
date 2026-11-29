@@ -39,6 +39,8 @@
         <button id="loginButton" class="primary">Log in</button>
         <button id="detectAccount" class="link">Fill from Mullvad app</button>
         <p id="loginError" class="error" hidden></p>
+        <button id="receiveDevice" class="link transferLink">Receive from another computer</button>
+        <p id="receiveUnsupported" class="fineprint" hidden></p>
         <p id="loginLockdown" class="warn" hidden>
           Lockdown mode is blocking Chrome traffic.
           <button id="disableLockdown" class="link">Turn off lockdown</button>
@@ -408,6 +410,8 @@
             connect asks the system for authorization automatically.
           </p>
 
+          <p id="deviceSharedNote" class="fineprint" hidden></p>
+
           <p id="deviceWarning" class="warn" hidden>
             All device slots are in use. Revoke an old device before connecting.
             <button id="manageDevices" class="link">Manage devices</button>
@@ -418,6 +422,9 @@
             <div id="deviceList">Open to load devices.</div>
           </details>
 
+          <button id="sendDevice" class="link transferLink">Send this device to another computer</button>
+          <p id="sendUnsupported" class="fineprint" hidden></p>
+
           <button id="logoutButton" class="link danger">Log out and revoke device</button>
         </div>
 
@@ -427,6 +434,36 @@
           profile has its own tunnel, settings and split tunneling list; app-device
           mode can be used by one profile at a time.
         </p>
+      </section>
+
+      <section id="transferView" class="view transfer" hidden>
+        <h2 id="transferTitle" class="transferTitle">Send this device to another computer</h2>
+        <p id="transferText" class="lede" role="status" aria-live="polite"></p>
+        <ul id="transferConsequences" class="transferConsequences" hidden>
+          <li id="transferDeviceConsequence">Both computers then use one Mullvad device and one account.</li>
+          <li id="transferServerConsequence">
+            If both connect to the same server at the same time, the connections
+            interrupt each other. Choose different locations.
+          </li>
+          <li id="transferLogoutConsequence">
+            Logging out or revoking the device on this computer also cuts off the other one.
+          </li>
+        </ul>
+        <div id="transferPeers" class="peerList" hidden></div>
+        <div id="transferCodeBox" class="transferCode" hidden>
+          <span class="muted">Code</span>
+          <strong id="transferCode"></strong>
+        </div>
+        <p id="transferHint" class="fineprint" hidden></p>
+        <p id="transferError" class="error" role="alert" hidden></p>
+        <button id="transferStart" class="primary" hidden>Find the other computer</button>
+        <button id="transferConfirm" class="primary" hidden>Codes match</button>
+        <button id="transferRetry" class="primary" hidden>Try again</button>
+        <button id="transferDone" class="primary" hidden>Done</button>
+        <div class="transferFooter">
+          <button id="transferCancel" class="link">Cancel</button>
+          <span id="transferTime" class="muted"></span>
+        </div>
       </section>
 
       <p id="globalError" class="error" hidden></p>

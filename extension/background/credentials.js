@@ -39,6 +39,7 @@ export const CREDENTIAL_COMMANDS = new Set([
   "logout",
   "account",
   "use_app_device",
+  "transfer_send",
   "detect_account",
   "devices",
   "revokeDevice",

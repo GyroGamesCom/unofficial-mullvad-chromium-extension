@@ -211,6 +211,7 @@ pub fn parse_raw(raw: &str) -> Result<Device, String> {
         created: created.map(ToString::to_string),
         source: Some("mullvad-app".to_string()),
         source_mtime: source_mtime(),
+        ..Device::default()
     })
 }
 
@@ -268,6 +269,7 @@ pub fn parse_imported(raw: &str, stored_key: Option<&str>) -> Result<Device, Str
             .map(ToString::to_string),
         source: Some("mullvad-app".to_string()),
         source_mtime: value.get("source_mtime").and_then(Value::as_f64),
+        ..Device::default()
     })
 }
 

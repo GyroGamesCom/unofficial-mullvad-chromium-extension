@@ -24,6 +24,15 @@ import { loadDevices } from "./devices.js";
 import { $, showError, showNotice } from "./dom.js";
 import { render } from "./render.js";
 import {
+  closeTransfer,
+  confirmCode,
+  onTransferBroadcast,
+  openSend,
+  retryTransfer,
+  startReceive,
+  startSend,
+} from "./transfer.js";
+import {
   buildCountryOptions,
   buildEntryCountryOptions,
   loadServers,
@@ -49,6 +58,13 @@ export function bind() {
     if (event.key === "Enter") onLogin();
   });
   $("logoutButton").addEventListener("click", onLogout);
+  $("sendDevice").addEventListener("click", openSend);
+  $("receiveDevice").addEventListener("click", startReceive);
+  $("transferStart").addEventListener("click", startSend);
+  $("transferConfirm").addEventListener("click", confirmCode);
+  $("transferRetry").addEventListener("click", retryTransfer);
+  $("transferDone").addEventListener("click", closeTransfer);
+  $("transferCancel").addEventListener("click", closeTransfer);
   $("toggleButton").addEventListener("click", onToggle);
   $("retryButton").addEventListener("click", doConnect);
   $("credentialsRetry").addEventListener("click", onRetryCredentials);
@@ -199,6 +215,9 @@ export function bind() {
       setState(message.state);
       render();
       if ($("devicesDetails").open && !devices) loadDevices();
+    } else if (message && message.type === "transfer") {
+      // The service worker's latest transfer status (it polls the helper).
+      onTransferBroadcast(message.transfer);
     }
   });
 }

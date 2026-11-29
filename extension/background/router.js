@@ -20,6 +20,15 @@ import { ensureSessionStarted } from "./lifecycle.js";
 import { nativeRequest } from "./native.js";
 import { setLocation, setSitePreference, updateSettings } from "./preferences.js";
 import { ensureStateLoaded, publicState } from "./store.js";
+import {
+  abandonTransfer,
+  cancelTransfer,
+  confirmTransfer,
+  pickPeer,
+  startReceive,
+  startSend,
+  transferStatus,
+} from "./transfer.js";
 
 async function handleMessage(message) {
   await ensureStateLoaded();
@@ -38,11 +47,27 @@ async function handleMessage(message) {
         state: await setLocation(message.country || "auto", message.city || "auto"),
       };
     case "login":
+      await abandonTransfer();
       return { ok: true, account: await login(message.account) };
     case "useAppDevice":
+      await abandonTransfer();
       return { ok: true, account: await useAppDevice() };
     case "logout":
+      await abandonTransfer();
       return await logout();
+    // "Send this device to another computer" (see transfer.js).
+    case "transferStatus":
+      return { ok: true, transfer: await transferStatus() };
+    case "transferReceive":
+      return { ok: true, transfer: await startReceive() };
+    case "transferSend":
+      return { ok: true, transfer: await startSend() };
+    case "transferPick":
+      return { ok: true, transfer: await pickPeer(message.peerId) };
+    case "transferConfirm":
+      return { ok: true, transfer: await confirmTransfer() };
+    case "transferCancel":
+      return { ok: true, transfer: await cancelTransfer() };
     case "servers":
       return { ok: true, servers: await getServers(message.refresh) };
     case "connect":

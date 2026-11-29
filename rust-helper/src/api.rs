@@ -86,6 +86,9 @@ impl From<ApiDevice> for Device {
             created: device.created,
             source: None,
             source_mtime: None,
+            shared: false,
+            imported: false,
+            desktop_app: false,
         }
     }
 }

@@ -14,6 +14,9 @@
  *   ping.platform             "macos" | "linux" | "windows"
  *   ping.features             string[] such as ["detect_account", "app_device"]
  *                             (an object of booleans is accepted too)
+ *   ping.transfer             number, the version of the "send this device to
+ *                             another computer" commands (1); absent on
+ *                             helpers without them
  */
 
 import { helperObfuscationMethods, helperRunsAuto, supportedObfuscationModes } from "../shared/obfuscation.js";
@@ -25,6 +28,8 @@ const EMPTY = {
   platform: null,
   obfuscationMethods: null,
   features: null,
+  /** Version of the transfer commands (0: none), or null before `ping`. */
+  transfer: null,
 };
 
 let info = { ...EMPTY };
@@ -45,6 +50,17 @@ function cleanFeatures(value) {
   return null;
 }
 
+/** The transfer protocol version a `ping` result announces (0: none). */
+function transferVersion(result) {
+  if (typeof result.transfer === "number" && Number.isFinite(result.transfer) && result.transfer >= 1) {
+    return Math.floor(result.transfer);
+  }
+  const features = result.features;
+  if (Array.isArray(features) && features.includes("transfer")) return 1;
+  if (features && typeof features === "object" && features.transfer === true) return 1;
+  return 0;
+}
+
 /** Record a `ping` result. Returns true when the public state changed. */
 export function noteHelperPing(result) {
   if (!result || typeof result !== "object") return false;
@@ -54,6 +70,7 @@ export function noteHelperPing(result) {
     platform: normalizePlatform(result.platform),
     obfuscationMethods: helperObfuscationMethods(result.obfuscation_methods),
     features: cleanFeatures(result.features),
+    transfer: transferVersion(result),
   };
   const changed = JSON.stringify(next) !== JSON.stringify(info);
   info = next;
@@ -92,6 +109,26 @@ export function helperInfoKnown() {
   return info.known;
 }
 
+/**
+ * The helper answered a transfer command with UNKNOWN_COMMAND: it is
+ * older than its `ping` suggested (or `ping` was not seen yet). Returns
+ * true when the public state changed.
+ */
+export function noteTransferUnsupported() {
+  const changed = info.transfer !== 0;
+  info = { ...info, transfer: 0 };
+  return changed;
+}
+
+/**
+ * Whether the helper has the transfer commands: true, false, or null while
+ * no `ping` reply was seen.
+ */
+export function helperTransferSupport() {
+  if (info.transfer === null) return null;
+  return info.transfer > 0;
+}
+
 /** The helper's `obfuscation_methods`, or null (older or unknown helper). */
 export function helperMethods() {
   return info.obfuscationMethods;
@@ -115,12 +152,15 @@ export function helperPublicState() {
     obfuscationModes: supportedObfuscationModes(info.obfuscationMethods),
     helperAuto: helperRunsAuto(info.obfuscationMethods),
     appDevice: appDeviceSupported(info.features, info.platform || platform),
+    // "Send this device to another computer": true, false (older helper:
+    // the popup asks to update it), or null while unknown.
+    transfer: helperTransferSupport(),
   };
 }
 
 /** The helper process went away; the next one may be a different version. */
 export function forgetHelperInfo() {
-  const changed = info.known || info.obfuscationMethods !== null;
+  const changed = info.known || info.obfuscationMethods !== null || info.transfer !== null;
   info = { ...EMPTY };
   return changed;
 }
