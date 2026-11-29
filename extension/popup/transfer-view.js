@@ -54,7 +54,11 @@ export function renderTransfer(ui) {
   if ($("transferText").textContent !== view.text) $("transferText").textContent = view.text;
   $("transferText").hidden = !view.text;
   $("transferConsequences").hidden = !view.consequences;
-  if (view.consequences) $("transferLogoutConsequence").textContent = view.logoutConsequence;
+  if (view.consequences) {
+    $("transferDeviceConsequence").textContent = view.deviceConsequence;
+    $("transferServerConsequence").textContent = view.serverConsequence;
+    $("transferLogoutConsequence").textContent = view.logoutConsequence;
+  }
   renderPeers(view.peers, pending);
   $("transferCodeBox").hidden = !view.code;
   $("transferCode").textContent = view.code || "";

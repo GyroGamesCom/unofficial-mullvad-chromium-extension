@@ -308,11 +308,17 @@ confirm that the loaded extension reaches the helper.
 - `connect` and `status` still include `bridge`, always `null`, because older
   extensions read it.
 - `login` and `account` include `device_shared` (the device was sent from
-  or imported on this computer) and `device_imported` (imported here).
+  or imported on this computer; in app-device mode: the desktop app's
+  device was sent from here), `device_imported` (imported here),
+  `device_desktop_app` (the imported device is a desktop app's device on
+  the computer it came from) and `device_changed` (the imported device's
+  key at Mullvad is no longer the one held here).
 - "Send this device to another computer": `transfer_receive {label}` (only
   while logged out, else `TRANSFER_LOGGED_IN`), `transfer_send {label}`
-  (only with the extension's own device, else `TRANSFER_NOT_AVAILABLE`; a
-  login without a device yet creates it first), `transfer_pick {peer_id}`,
+  (the extension's own device, or in app-device mode the desktop app's
+  device; `TRANSFER_NOT_AVAILABLE` with the reason in `message` when there
+  is nothing to send; a login without a device yet creates it first),
+  `transfer_pick {peer_id}`,
   `transfer_confirm`, `transfer_cancel` and `transfer_status`. Each returns
   `{role, phase, name, peers, peer, code, confirmed, expires_in_ms, error,
   account}`; see `src/transfer.rs` for the phases and the wire protocol.
@@ -340,6 +346,10 @@ Error codes with extra fields or non-obvious meaning:
   after which `auto` moves on to its race; location, IP-version and
   credential errors end the request.
 - `APP_DEVICE_UNSUPPORTED`: app-device mode on a platform without it.
+- `SHARED_DEVICE_CHANGED` (`connect`): the device was received from another
+  computer and its key at Mullvad has changed there (for a desktop app's
+  device: the app replaced its key). Not retryable; the device has to be
+  sent again. The helper leaves it untouched; `logout` only forgets it.
 
 ## Security
 
@@ -426,6 +436,31 @@ The helper never rotates a device's WireGuard key. Both computers then use
 one Mullvad device: if it is revoked (from either computer, the Mullvad app
 or the website), each helper forgets it the next time it reads the device
 list and creates a new device of its own on the next connect.
+
+A computer that imported a device compares it with the account's device
+list on every `connect` (a device of its own only once per process). If the
+record with its id has a different public key, the computer it came from
+replaced the key: `connect` fails with `SHARED_DEVICE_CHANGED`, and the
+device list never overwrites the stored public key, so the stored key pair
+stays consistent and nothing is created, re-keyed or revoked at the API.
+
+In app-device mode the helper sends the desktop app's device. That mode
+stores no account number, so the helper reads it from `mullvad account
+get`; the device (id, name, key pair, addresses) is the copy the profile
+holds (`state.json` plus `device_private_key` in the credential-store
+entry). Before sending, and again when the user confirms the code, it asks
+the CLI whether the app is logged in and whether `mullvad tunnel get` still
+reports the public key of that copy (falling back to the age of the app's
+device file, as `connect` does). A stale copy is refused with
+`TRANSFER_NOT_AVAILABLE` instead of being re-imported, because that needs
+the administrator or polkit prompt that `connect` shows. A copy without a
+device id is refused too, since the receiver needs the id to notice a
+replaced key. The payload then carries `"desktop_app": true`; it is only
+written when true, and helpers built before the field ignore it (unknown
+payload fields are skipped), so they import such a device as an ordinary
+one. The receiver stores it as an ordinary imported device (not app-device
+mode), on any platform. The sending profile keeps its `shared` mark when
+`connect` copies the same app device again after a key change.
 
 ### Robustness
 

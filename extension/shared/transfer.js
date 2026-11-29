@@ -161,15 +161,41 @@ export function remainingText(ms) {
   return `${minutes}:${String(seconds % 60).padStart(2, "0")} left`;
 }
 
+/** True for the account payload of app-device mode (the desktop app's device). */
+export function isAppDeviceAccount(account) {
+  return Boolean(account && account.source === "mullvad-app");
+}
+
+/**
+ * What the computer that received a device shows when the device's key
+ * changed on the computer it came from (helper error and account flag
+ * `SHARED_DEVICE_CHANGED` / `device_changed`).
+ */
+export const SHARED_DEVICE_CHANGED_TEXT =
+  "The device this computer received has a new key on the computer it came from, so it no longer works here. Log out here (that only removes it from this computer), then send it from the other computer again.";
+
 /**
  * The note in the account box about a device used by two computers, or ""
  * for a device only this computer uses. `account` is the account payload:
  * `device_imported` on the computer that received the device (logging out
- * there only forgets it locally), `device_shared` on both.
+ * there only forgets it locally), `device_shared` on both,
+ * `device_desktop_app` when the received device is a desktop app's device
+ * there and `device_changed` once its key changed there. In app-device mode
+ * (`source: "mullvad-app"`) `device_shared` means the desktop app's device
+ * was sent to another computer.
  */
 export function deviceSharedText(account) {
   if (!account) return "";
+  if (isAppDeviceAccount(account)) {
+    return account.device_shared
+      ? "The desktop app's device was also sent to another computer. It works there until the app replaces its key; then send it again."
+      : "";
+  }
   if (account.device_imported) {
+    if (account.device_changed) return SHARED_DEVICE_CHANGED_TEXT;
+    if (account.device_desktop_app) {
+      return "This is the Mullvad desktop app's device on another computer. Logging out here removes it from this computer only. When the app there replaces its key, this computer needs it sent again.";
+    }
     return "This device was sent from another computer. Logging out here removes it from this computer only; the other computer keeps using it.";
   }
   if (account.device_shared) {
@@ -180,6 +206,11 @@ export function deviceSharedText(account) {
 
 /** The logout confirmation for the account box's logout button. */
 export function logoutQuestion(account) {
+  if (isAppDeviceAccount(account)) {
+    return account.device_shared
+      ? "Stop using the Mullvad app device? The app's device will stay registered, and the other computer you sent it to keeps using it."
+      : "Stop using the Mullvad app device? The app's device will stay registered.";
+  }
   if (account && account.device_imported) {
     return "Log out on this computer?\n\nThis device was sent from another computer. It is removed from this computer only; the other computer keeps using it.";
   }
@@ -214,7 +245,8 @@ export function transferErrorText(code, message, role = null) {
     case "TRANSFER_LOGGED_IN":
       return "This computer is already logged in. Log out first to receive a device.";
     case "TRANSFER_NOT_AVAILABLE":
-      return "There is no device of this extension to send. App-device mode cannot be sent, and a new login has no device until the first connect.";
+      // The helper says why (no device yet, or what the desktop app reported).
+      return (typeof message === "string" && message) || "There is no device on this computer to send yet. Connect once, then try again.";
     case "TRANSFER_UNSUPPORTED":
     case "UNKNOWN_COMMAND":
       return UPDATE_HELPER_TEXT;
@@ -250,9 +282,10 @@ const EMPTY_HINT =
  *
  * Returns {title, text, peers, hint, code, codeLabel, consequences,
  * actions: {start, confirm, retry, done, cancel}, cancelLabel, error,
- * time, logoutConsequence}. `consequences` shows the list of what sending
- * means (in popup.html, its last entry is `logoutConsequence`); `peers` is
- * the list to pick from, or null.
+ * time, deviceConsequence, serverConsequence, logoutConsequence}.
+ * `consequences` shows the list of what sending means (the three entries
+ * in popup.html, in that order; worded for the desktop app's device in
+ * app-device mode); `peers` is the list to pick from, or null.
  */
 export function transferViewModel(ui) {
   const role = (ui && ui.role) || "send";
@@ -265,6 +298,9 @@ export function transferViewModel(ui) {
     code: null,
     codeLabel: "",
     consequences: false,
+    deviceConsequence: "Both computers then use one Mullvad device and one account.",
+    serverConsequence:
+      "If both connect to the same server at the same time, the connections interrupt each other. Choose different locations.",
     logoutConsequence: "",
     actions: { start: false, confirm: false, retry: false, done: false, cancel: true },
     cancelLabel: "Cancel",
@@ -278,14 +314,24 @@ export function transferViewModel(ui) {
   }
 
   if (ui && ui.intro) {
+    view.consequences = true;
+    view.actions.start = true;
+    if (isAppDeviceAccount(ui.account)) {
+      view.text =
+        "The other computer gets this account and the Mullvad desktop app's device, without typing anything. Both computers must be on the same local network.";
+      view.deviceConsequence = "The desktop app, this browser and the other computer then use one Mullvad device.";
+      view.serverConsequence =
+        "Keep only one of the three connected to the same server at a time, or the connections interrupt each other. Choose different locations.";
+      view.logoutConsequence =
+        "The desktop app replaces its device key on its own every so often. The other computer then stops working until you send the device again.";
+      return view;
+    }
     view.text =
       "The other computer gets this account and this WireGuard device, without typing anything. Both computers must be on the same local network.";
-    view.consequences = true;
     view.logoutConsequence =
       ui.account && ui.account.device_imported
         ? "This device came from another computer. Revoking it in the device list cuts off every computer that uses it."
         : "Logging out or revoking the device on this computer also cuts off the other one.";
-    view.actions.start = true;
     return view;
   }
 
@@ -336,6 +382,9 @@ export function transferViewModel(ui) {
         role === "receive"
           ? `This computer now uses the same Mullvad account and device as ${peerName}. Choose a different location than the other computer.`
           : `${peerName === "the other computer" ? "The other computer" : peerName} now uses this account and device. Choose different locations on the two computers.`;
+      if (role === "receive" && ui.account && ui.account.device_desktop_app) {
+        view.text += " It is the Mullvad desktop app's device there: when the app replaces its key, send it again.";
+      }
       view.actions.done = true;
       view.actions.cancel = false;
       break;

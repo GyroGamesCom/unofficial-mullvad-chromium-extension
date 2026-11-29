@@ -359,6 +359,26 @@ export const SCENARIOS = {
     description: "Logged in with a device received from another computer",
     state: { account: { device_shared: true, device_imported: true } },
   },
+  "transfer-send-intro-app": {
+    description: "Before sending the desktop app's device from app-device mode",
+    state: {
+      account: {
+        source: "mullvad-app",
+        masked_account: "Mullvad app device",
+        device_name: "Quick Heron",
+        device_shared: false,
+        device_imported: false,
+        app_connected: false,
+      },
+    },
+    click: ["sendDevice"],
+  },
+  "device-imported-changed": {
+    description: "A received desktop app device whose key changed on the other computer",
+    state: {
+      account: { device_shared: true, device_imported: true, device_desktop_app: true, device_changed: true },
+    },
+  },
   "transfer-old-helper": {
     description: "Login view with a helper that cannot receive a device",
     state: { ...LOGGED_OUT, helper: { transfer: false } },

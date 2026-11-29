@@ -66,6 +66,8 @@ describe("scenario data", () => {
       "transfer-failed",
       "device-shared",
       "device-imported",
+      "transfer-send-intro-app",
+      "device-imported-changed",
       "transfer-old-helper",
     ]) {
       assert.ok(SCENARIOS[name], name);

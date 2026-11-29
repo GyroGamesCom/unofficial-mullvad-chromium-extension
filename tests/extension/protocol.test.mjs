@@ -163,6 +163,7 @@ const SHARED_CODES = [
   "INVALID_INPUT",
   "IP_VERSION_UNAVAILABLE",
   "OBFUSCATION_UNAVAILABLE",
+  "SHARED_DEVICE_CHANGED",
   "TRANSFER_INVALID_STATE",
   "TRANSFER_PEER_GONE",
   "TUNNEL_FAILED",
@@ -230,6 +231,7 @@ test("the helper's error set is pinned", (t) =>
       "PORT_ERROR",
       "PROFILE_ERROR",
       "RESPONSE_TOO_LARGE",
+      "SHARED_DEVICE_CHANGED",
       // Internal to the helper ("this side cancelled"); never reaches the
       // extension, since the session is idle then.
       "TRANSFER_CANCELLED",
@@ -336,7 +338,13 @@ test("credential backend ids and states shared with the helper", (t) =>
 // "Send this device to another computer": the status fields and error
 // codes the extension reads (shared/transfer.js). Checked once the helper
 // dispatches the transfer commands.
-import { PHASES, ROLES, TRANSFER_PROTOCOL, transferErrorText } from "../../extension/shared/transfer.js";
+import {
+  PHASES,
+  ROLES,
+  SHARED_DEVICE_CHANGED_TEXT,
+  TRANSFER_PROTOCOL,
+  transferErrorText,
+} from "../../extension/shared/transfer.js";
 
 const TRANSFER_STATUS_FIELDS = ["role", "phase", "name", "peers", "peer", "code", "confirmed", "expires_in_ms", "error", "account"];
 const TRANSFER_ERROR_CODES = [
@@ -351,6 +359,15 @@ const TRANSFER_ERROR_CODES = [
   "TRANSFER_TIMEOUT",
 ];
 
+/** Transfer codes shown with the helper's own message (it names the reason). */
+const HELPER_WORDED_TRANSFER_CODES = ["TRANSFER_NOT_AVAILABLE"];
+
+test("SHARED_DEVICE_CHANGED has the same text on both sides", (t) =>
+  withHelper(t, (source) => {
+    assert.ok(source.includes(`"${SHARED_DEVICE_CHANGED_TEXT}"`), "helper message differs from the extension's text");
+    assert.match(source, /HostError::new\(\s*"SHARED_DEVICE_CHANGED",\s*SHARED_DEVICE_CHANGED_MESSAGE/);
+  }));
+
 test("transfer status fields and error codes match the helper", (t) =>
   withHelper(t, (source) => {
     if (!source.includes('"transfer_status"')) {
@@ -362,7 +379,13 @@ test("transfer status fields and error codes match the helper", (t) =>
     const sent = helperErrorCodes(source);
     for (const code of TRANSFER_ERROR_CODES) {
       assert.ok(sent.has(code), `helper does not send ${code}`);
-      assert.notEqual(transferErrorText(code, "raw"), "raw", `${code} has a text`);
+      if (HELPER_WORDED_TRANSFER_CODES.includes(code)) {
+        // The helper's message says why; there is a text without one.
+        assert.equal(transferErrorText(code, "raw"), "raw", code);
+        assert.ok(transferErrorText(code, ""), `${code} has a text`);
+      } else {
+        assert.notEqual(transferErrorText(code, "raw"), "raw", `${code} has a text`);
+      }
     }
     // Every TRANSFER_* code the helper can send has a text (the internal
     // "cancelled" one never reaches the extension).

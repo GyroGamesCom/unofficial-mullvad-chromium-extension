@@ -88,6 +88,7 @@ impl From<ApiDevice> for Device {
             source_mtime: None,
             shared: false,
             imported: false,
+            desktop_app: false,
         }
     }
 }

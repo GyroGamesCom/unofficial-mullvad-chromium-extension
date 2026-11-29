@@ -305,11 +305,7 @@ export async function onUseAppDevice() {
 }
 
 export async function onLogout() {
-  const appMode = Boolean(state.account && state.account.source === "mullvad-app");
-  const question = appMode
-    ? "Stop using the Mullvad app device? The app's device will stay registered."
-    : logoutQuestion(state.account);
-  if (!confirm(question)) return;
+  if (!confirm(logoutQuestion(state.account))) return;
   setBusy(true);
   try {
     const response = await send("logout");

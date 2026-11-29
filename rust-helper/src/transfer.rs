@@ -744,6 +744,12 @@ pub struct TransferPayload {
     pub ipv6_address: Option<String>,
     #[serde(default)]
     pub created: Option<String>,
+    /// The device is the Mullvad desktop app's device on the sending
+    /// computer (sent from app-device mode). Added after the first release
+    /// of the protocol: written only when true, and an older receiver
+    /// ignores it (unknown fields are skipped when the payload is read).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desktop_app: bool,
 }
 
 impl Drop for TransferPayload {
@@ -764,6 +770,7 @@ impl std::fmt::Debug for TransferPayload {
             .field("public_key", &self.public_key)
             .field("ipv4_address", &self.ipv4_address)
             .field("ipv6_address", &self.ipv6_address)
+            .field("desktop_app", &self.desktop_app)
             .finish_non_exhaustive()
     }
 }
@@ -797,20 +804,40 @@ impl TransferPayload {
         if state.device_source.is_some() {
             return None;
         }
-        let account = state.account_number.as_ref()?;
-        let device = state.device.as_ref()?;
+        Self::from_device(
+            state.account_number.as_ref()?,
+            state.device.as_ref()?,
+            false,
+        )
+    }
+
+    /// The payload for the Mullvad desktop app's device as this profile
+    /// holds it in app-device mode. The account number is not part of that
+    /// state; the caller reads it from the app. The device id is required,
+    /// so the receiver can tell when the app has replaced the device's key.
+    pub fn from_app_device(account_number: &str, device: &Device) -> Option<Self> {
+        device.id.as_ref()?;
+        Self::from_device(account_number, device, true)
+    }
+
+    fn from_device(account_number: &str, device: &Device, desktop_app: bool) -> Option<Self> {
         if device.private_key.is_empty() {
             return None;
         }
         Some(Self {
-            account_number: account.clone(),
+            account_number: account_number.to_string(),
             device_id: device.id.clone(),
             device_name: device.name.clone(),
             private_key: device.private_key.clone(),
-            public_key: device.public_key.clone(),
+            // Derived, not copied: a stored public key could be out of
+            // date, and the receiver checks that the two belong together.
+            public_key: app_device::public_key_for(&device.private_key)
+                .ok()
+                .or_else(|| device.public_key.clone()),
             ipv4_address: device.ipv4_address.clone()?,
             ipv6_address: device.ipv6_address.clone(),
             created: device.created.clone(),
+            desktop_app,
         })
     }
 
@@ -868,6 +895,7 @@ impl TransferPayload {
             ipv4_address: Some(self.ipv4_address.clone()),
             ipv6_address: self.ipv6_address.clone(),
             created: self.created.clone(),
+            desktop_app: self.desktop_app,
             ..Device::default()
         }
     }
@@ -2209,6 +2237,7 @@ mod tests {
             ipv4_address: "10.64.12.34/32".to_string(),
             ipv6_address: Some("fc00:bbbb:bbbb:bb01::1:abcd/128".to_string()),
             created: Some("2026-01-01T00:00:00+00:00".to_string()),
+            desktop_app: false,
         }
     }
 
@@ -2267,6 +2296,50 @@ mod tests {
         assert!(TransferPayload::from_state(&state).is_none());
         state.device = None;
         assert!(TransferPayload::from_state(&state).is_none());
+    }
+
+    #[test]
+    fn an_app_device_payload_needs_the_device_id_and_says_where_it_is_from() {
+        let mut device = sample_payload().to_device();
+        device.source = Some("mullvad-app".to_string());
+        // A stored public key that is out of date is not sent; the one
+        // derived from the private key is.
+        device.public_key = Some(STANDARD.encode([1u8; 32]));
+        let payload = TransferPayload::from_app_device("1234567890123456", &device).unwrap();
+        assert!(payload.desktop_app);
+        assert_eq!(payload.public_key, sample_payload().public_key);
+        payload.validate().unwrap();
+        assert!(payload.to_device().desktop_app);
+        device.id = None;
+        assert!(TransferPayload::from_app_device("1234567890123456", &device).is_none());
+    }
+
+    /// The `desktop_app` field came after the first release: a payload
+    /// without it is written byte for byte as before, and a reader skips
+    /// fields it does not know (as a receiver built before the field does
+    /// with `desktop_app`).
+    #[test]
+    fn the_desktop_app_field_is_compatible_both_ways() {
+        let plain = serde_json::to_string(&Message::Payload(sample_payload())).unwrap();
+        assert!(!plain.contains("desktop_app"), "{plain}");
+        let mut app = sample_payload();
+        app.desktop_app = true;
+        let tagged = serde_json::to_string(&Message::Payload(app)).unwrap();
+        assert!(tagged.contains("\"desktop_app\":true"), "{tagged}");
+        // An older sender's payload: the field defaults to false.
+        let Message::Payload(old) = serde_json::from_str(&plain).unwrap() else {
+            panic!("not a payload");
+        };
+        assert!(!old.desktop_app);
+        // A field this build does not know is skipped, not refused.
+        let newer = tagged.replace(
+            "\"desktop_app\":true",
+            "\"desktop_app\":true,\"later_field\":1",
+        );
+        let Message::Payload(read) = serde_json::from_str(&newer).unwrap() else {
+            panic!("not a payload");
+        };
+        assert!(read.desktop_app);
     }
 
     #[tokio::test]
@@ -2436,6 +2509,7 @@ mod tests {
                     public_key: None,
                     ipv6_address: None,
                     created: None,
+                    desktop_app: pending.payload.desktop_app,
                 };
                 receiver.complete_import(pending, result);
                 return payload;

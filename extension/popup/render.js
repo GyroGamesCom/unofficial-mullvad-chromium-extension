@@ -209,8 +209,9 @@ function renderAccount() {
   $("ipv6Note").hidden = !note;
   $("ipv6Note").textContent = note || "";
   $("devicesDetails").hidden = appMode;
-  renderTransferEntry("send", !appMode);
-  const sharedNote = appMode ? "" : deviceSharedText(account);
+  // In app-device mode the desktop app's device is what is sent.
+  renderTransferEntry("send", true);
+  const sharedNote = deviceSharedText(account);
   $("deviceSharedNote").hidden = !sharedNote;
   $("deviceSharedNote").textContent = sharedNote;
   $("logoutButton").textContent = appMode

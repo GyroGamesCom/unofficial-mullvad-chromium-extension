@@ -402,9 +402,23 @@ Afterwards both computers use **one** Mullvad device (see
 computer the device came from, **Log out and revoke device** revokes it for
 both computers. On the computer that received it, the button is just **Log
 out** and removes the device from that computer only; the other computer
-keeps using it. Not available in app-device mode; a logged-in profile that
-has not connected yet creates its device first, which needs a free device
-slot.
+keeps using it. A logged-in profile that has not connected yet creates its
+device first, which needs a free device slot.
+
+In app-device mode (macOS and Linux) the popup sends the Mullvad desktop
+app's device: the account number the app is logged in with (read from the
+app's command-line tool) and the app's device as this browser profile holds
+it. The helper first asks the app whether that copy is still the app's
+current key; if the app replaced its key since, it refuses and asks you to
+connect once in the browser (which copies the new key, with the usual
+password or polkit prompt), so a stale key is never sent. The other computer
+receives it as an ordinary received device, on any platform, and needs no
+desktop app. The desktop app, this browser and the other computer then share
+one device: keep only one of the three connected to the same server at a
+time. The desktop app replaces its device key on its own every so often;
+from then on the other computer cannot connect and says that the device
+must be sent again. **Stop using app device** on the sending computer still
+never revokes the app's device.
 
 ### UTC time zone launcher
 
@@ -509,6 +523,16 @@ reports.
   from, or revoking the device in the device list on either computer, cuts
   off the other one too; logging out on the computer that received it only
   removes it there.
+- **A received desktop app device ends with the app's next key.** When the
+  device came from app-device mode, the Mullvad desktop app on the sending
+  computer replaces its key on its own every so often. The receiving
+  computer never changes the device itself: it stops with a message that the
+  device must be sent again (no retry loop), and keeps it untouched until
+  you log out there (which only removes it locally) and receive it again.
+  The same happens with any received device whose key was replaced on the
+  computer it came from. A received device that was removed from the account
+  is forgotten instead, and the next connect creates the computer's own
+  device.
 - **Receiving needs an incoming connection.** The receiving computer's
   firewall (the macOS application firewall, Windows Defender Firewall) may
   ask whether to allow the helper to accept incoming connections; the

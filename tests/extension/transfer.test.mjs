@@ -11,6 +11,7 @@ import { installFakeChrome, ok, fail, settle, deferred } from "./helpers/fake-ch
 import { assertFailClosed } from "./helpers/invariants.mjs";
 import {
   IDLE_STATUS,
+  SHARED_DEVICE_CHANGED_TEXT,
   UPDATE_HELPER_TEXT,
   deviceSharedText,
   logoutQuestion,
@@ -126,7 +127,6 @@ describe("texts", () => {
       "TRANSFER_PROTOCOL",
       "TRANSFER_IMPORT_FAILED",
       "TRANSFER_LOGGED_IN",
-      "TRANSFER_NOT_AVAILABLE",
       "TRANSFER_UNSUPPORTED",
       "UNKNOWN_COMMAND",
       "TRANSFER_STOPPED",
@@ -139,6 +139,11 @@ describe("texts", () => {
     assert.match(transferErrorText("TRANSFER_IMPORT_FAILED", "", "send"), /^The other computer/);
     assert.equal(transferErrorText("CREDENTIALS_LOCKED", "Allow access."), "Allow access.");
     assert.match(transferErrorText("SOMETHING", ""), /did not work/);
+    // Nothing to send: the helper names the reason (such as what the
+    // desktop app reported); without one there is still a text.
+    assert.equal(transferErrorText("TRANSFER_NOT_AVAILABLE", "The Mullvad app is logged out."), "The Mullvad app is logged out.");
+    assert.match(transferErrorText("TRANSFER_NOT_AVAILABLE", ""), /no device on this computer to send/);
+    assert.doesNotMatch(transferErrorText("TRANSFER_NOT_AVAILABLE"), /App-device mode/);
   });
 });
 
@@ -154,6 +159,49 @@ describe("logout wording for a shared device", () => {
     assert.match(logoutQuestion(original), /^Log out and revoke.*\n\nAnother computer uses this device too and loses its connection\.$/s);
     assert.match(logoutQuestion(received), /^Log out on this computer\?/);
     assert.doesNotMatch(logoutQuestion(received), /revoke/);
+  });
+
+  test("app-device mode: stopping never revokes the app's device", () => {
+    const app = { logged_in: true, source: "mullvad-app", device_shared: false };
+    const sent = { ...app, device_shared: true };
+    assert.equal(deviceSharedText(app), "");
+    assert.match(deviceSharedText(sent), /desktop app's device was also sent to another computer/);
+    assert.match(deviceSharedText(sent), /until the app replaces its key/);
+    assert.equal(logoutQuestion(app), "Stop using the Mullvad app device? The app's device will stay registered.");
+    assert.match(logoutQuestion(sent), /stay registered, and the other computer you sent it to keeps using it/);
+    for (const account of [app, sent]) assert.doesNotMatch(logoutQuestion(account), /revoke/i);
+  });
+
+  test("a received desktop app device, and one whose key changed there", () => {
+    const received = { logged_in: true, device_shared: true, device_imported: true, device_desktop_app: true };
+    assert.match(deviceSharedText(received), /desktop app's device on another computer/);
+    assert.match(deviceSharedText(received), /this computer only/);
+    const changed = { ...received, device_changed: true };
+    assert.equal(deviceSharedText(changed), SHARED_DEVICE_CHANGED_TEXT);
+    assert.match(SHARED_DEVICE_CHANGED_TEXT, /Log out here/);
+    assert.match(SHARED_DEVICE_CHANGED_TEXT, /send it from the other computer again/);
+    assert.doesNotMatch(logoutQuestion(changed), /revoke/);
+    const done = transferViewModel({
+      role: "receive",
+      account: received,
+      status: normalizeTransferStatus({ role: "receive", phase: "done", peer: { name: "Brave on macOS" } }),
+    });
+    assert.match(done.text, /desktop app's device there: when the app replaces its key, send it again/);
+  });
+
+  test("before sending the desktop app's device", () => {
+    const view = transferViewModel({ role: "send", intro: true, account: { logged_in: true, source: "mullvad-app" } });
+    assert.equal(view.consequences, true);
+    assert.equal(view.actions.start, true);
+    assert.match(view.text, /this account and the Mullvad desktop app's device/);
+    assert.match(view.deviceConsequence, /desktop app, this browser and the other computer/);
+    assert.match(view.serverConsequence, /only one of the three connected to the same server/);
+    assert.match(view.logoutConsequence, /replaces its device key on its own/);
+    assert.match(view.logoutConsequence, /until you send the device again/);
+    assert.doesNotMatch(view.logoutConsequence, /revok/i);
+    const plain = transferViewModel({ role: "send", intro: true, account: { logged_in: true } });
+    assert.match(plain.deviceConsequence, /^Both computers/);
+    assert.match(plain.serverConsequence, /If both connect/);
   });
 
   test("before sending again from a computer that received the device", () => {

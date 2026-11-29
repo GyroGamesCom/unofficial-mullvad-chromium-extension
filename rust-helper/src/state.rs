@@ -39,6 +39,12 @@ pub struct Device {
     /// the computer it came from.
     #[serde(default, skip_serializing_if = "is_false")]
     pub imported: bool,
+    /// An imported device that is a Mullvad desktop app's device on the
+    /// computer it came from (sent from app-device mode). The app there
+    /// replaces its key on its own, which ends the use here; only used for
+    /// wording.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub desktop_app: bool,
 }
 
 fn is_false(value: &bool) -> bool {

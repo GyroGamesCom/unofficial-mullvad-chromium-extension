@@ -338,6 +338,25 @@ describe("settings errors do not feed the reconnect loop", () => {
     });
   }
 
+  test("SHARED_DEVICE_CHANGED: a received device with a new key stops the loop", async () => {
+    await freshState({ settings: { killSwitch: true }, vpn: { status: "connected", proxy: HELPER } });
+    session.desiredConnected = true;
+    scriptHelper({
+      onConnect: (message) => fail(message, "SHARED_DEVICE_CHANGED", "Send it from the other computer again."),
+    });
+    await connection.scheduleReconnect("lost");
+    for (let i = 0; i < 10; i += 1) {
+      mock.timers.tick(10_000);
+      await settle();
+    }
+    assert.equal(sent("connect").length, 1);
+    assert.equal(store.state.vpn.status, "error");
+    assert.equal(store.state.vpn.blocked, true);
+    assert.ok(blockedProxy());
+    assert.match(store.state.vpn.error, /other computer again/);
+    assert.equal(session.reconnecting, false);
+  });
+
   test("an ordinary tunnel failure still retries", async () => {
     await freshState({ settings: { killSwitch: true }, vpn: { status: "connected", proxy: HELPER } });
     session.desiredConnected = true;

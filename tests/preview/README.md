@@ -37,6 +37,8 @@ every scenario.
 /?scenario=transfer-failed
 /?scenario=device-shared
 /?scenario=device-imported
+/?scenario=transfer-send-intro-app
+/?scenario=device-imported-changed
 /?scenario=transfer-old-helper
 ```
 
