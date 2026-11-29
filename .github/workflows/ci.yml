@@ -104,6 +104,34 @@ jobs:
             dash -n "$script"
           done
 
+      # The release must refuse a helper that carries the builder's user
+      # path. Large stand-ins with the path near the start (where a
+      # strings | grep -q pipeline under pipefail let them through), a clean
+      # one that is packaged, and an unreadable one that stops the build.
+      - name: Packaging refuses a helper with a user path
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/path-check"
+          mkdir -p "$work"
+          head -c 4000000 /dev/urandom > "$work/filler"
+          package() { bash scripts/package-release.sh --platform linux --arch x86_64 --helper "$work/helper" --out "$work/out"; }
+          for path in '/Users/example/project/src/lib.rs' '/home/runner/work/project/src/lib.rs' \
+            'C:\Users\example\project\src\lib.rs' 'c:/users/example/project/src/lib.rs' 'D:\a\project\project\src\main.rs'; do
+            rm -rf "$work/out"
+            { printf 'start\0%s\0' "$path"; cat "$work/filler"; } > "$work/helper"
+            if package 2> "$work/err.txt"; then echo "not refused: $path"; exit 1; fi
+            grep -q 'absolute user path' "$work/err.txt"
+            test -z "$(ls -A "$work/out")"
+          done
+          { printf 'start\0/opt/homebrew/bin\0C:\\cargo-home\\registry\0'; cat "$work/filler"; } > "$work/helper"
+          rm -rf "$work/out"
+          package
+          ls "$work"/out/MullvadBrowserVPN-*-linux-x86_64.tar.gz
+          chmod 000 "$work/helper"
+          rm -rf "$work/out"
+          if package 2> "$work/err.txt"; then exit 1; fi
+          grep -q 'could not scan' "$work/err.txt"
+
       - name: Linux installer against a temporary home
         run: |
           set -euo pipefail

@@ -79,12 +79,20 @@ HOST_VERSION="$(sed -nE 's/.*const HOST_VERSION: &str = "([^"]+)".*/\1/p' rust-h
 
 # Panic locations in Rust binaries contain source paths. A release built
 # without path remapping would publish the builder's user name or runner
-# paths.
-if LC_ALL=C strings -a "$HOST" | grep -Eq '/(Users|home)/[A-Za-z0-9._-]+|[A-Za-z]:\\(Users|a)\\'; then
-  printf 'error: the helper contains an absolute user path. Rebuild it with:\n' >&2
-  printf '  cd rust-helper && ./build-universal.sh (macOS) or ./build-release.sh (Linux, Windows)\n' >&2
-  exit 1
-fi
+# paths. grep reads the binary itself (no strings, no pipe): with pipefail
+# a grep -q that stops early kills strings and the check passed exactly
+# when a path was found. Status 0 is a match, 1 none, anything else stops.
+path_status=0
+LC_ALL=C grep -a -E -q -e '/(Users|home)/[A-Za-z0-9._-]+|/root/|[A-Za-z]:[\\/]([Uu]sers|USERS|a)[\\/]' -- "$HOST" || path_status=$?
+case "$path_status" in
+  0)
+    printf 'error: the helper contains an absolute user path. Rebuild it with:\n' >&2
+    printf '  cd rust-helper && ./build-universal.sh (macOS) or ./build-release.sh (Linux, Windows)\n' >&2
+    exit 1
+    ;;
+  1) ;;
+  *) fail "could not scan $HOST for user paths (grep exit $path_status)" ;;
+esac
 
 # Fixed timestamp for every archived file (UTC).
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
@@ -203,7 +211,10 @@ case "$PLATFORM" in
   linux)
     TAR=tar
     command -v gtar >/dev/null 2>&1 && TAR=gtar
-    "$TAR" --version 2>/dev/null | grep -q 'GNU tar' || fail "GNU tar is required for the Linux archive (gtar on macOS)."
+    case "$("$TAR" --version 2>/dev/null)" in
+      *'GNU tar'*) ;;
+      *) fail "GNU tar is required for the Linux archive (gtar on macOS)." ;;
+    esac
     (
       cd "$OUT"
       "$TAR" --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
