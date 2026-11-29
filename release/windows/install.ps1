@@ -129,7 +129,11 @@ Write-Host '(Not an official Mullvad product.)'
 # NativeMessagingHosts subkey the browser reads, the program name to start
 # it (looked up under App Paths, then in the usual folders) and its
 # extensions page. Chrome and Edge keys are documented; Edge also falls back
-# to the Chromium and Chrome keys. The Brave and Vivaldi keys follow
+# to the Chromium and Chrome keys. Brave is registered under the Chromium
+# key: Brave 158 does not read Software\BraveSoftware\Brave-Browser (it
+# answered "Specified native messaging host not found" with only that key)
+# and found the helper under the Chromium key; Brave Beta and Nightly are
+# assumed to behave the same (unverified). The Vivaldi key follows
 # Chromium's per-product registry path; Opera is registered under the Chrome
 # key it falls back to (both unverified).
 $Local = $env:LOCALAPPDATA
@@ -141,9 +145,9 @@ $BrowserTable = @(
     @{ Key = 'chrome-dev';    Name = 'Google Chrome Dev';    Dir = "$Local\Google\Chrome Dev\User Data";                Reg = 'Software\Google\Chrome';                      Exe = '';            Paths = @('Google\Chrome Dev\Application\chrome.exe');                 Page = 'chrome://extensions' },
     @{ Key = 'chrome-canary'; Name = 'Google Chrome Canary'; Dir = "$Local\Google\Chrome SxS\User Data";                Reg = 'Software\Google\Chrome SxS';                  Exe = '';            Paths = @('Google\Chrome SxS\Application\chrome.exe');                 Page = 'chrome://extensions' },
     @{ Key = 'chromium';      Name = 'Chromium';             Dir = "$Local\Chromium\User Data";                         Reg = 'Software\Chromium';                           Exe = '';            Paths = @('Chromium\Application\chrome.exe');                          Page = 'chrome://extensions' },
-    @{ Key = 'brave';         Name = 'Brave';                Dir = "$Local\BraveSoftware\Brave-Browser\User Data";      Reg = 'Software\BraveSoftware\Brave-Browser';        Exe = 'brave.exe';   Paths = @('BraveSoftware\Brave-Browser\Application\brave.exe');         Page = 'brave://extensions' },
-    @{ Key = 'brave-beta';    Name = 'Brave Beta';           Dir = "$Local\BraveSoftware\Brave-Browser-Beta\User Data"; Reg = 'Software\BraveSoftware\Brave-Browser-Beta';   Exe = '';            Paths = @('BraveSoftware\Brave-Browser-Beta\Application\brave.exe');    Page = 'brave://extensions' },
-    @{ Key = 'brave-nightly'; Name = 'Brave Nightly';        Dir = "$Local\BraveSoftware\Brave-Browser-Nightly\User Data"; Reg = 'Software\BraveSoftware\Brave-Browser-Nightly'; Exe = '';         Paths = @('BraveSoftware\Brave-Browser-Nightly\Application\brave.exe'); Page = 'brave://extensions' },
+    @{ Key = 'brave';         Name = 'Brave';                Dir = "$Local\BraveSoftware\Brave-Browser\User Data";      Reg = 'Software\Chromium';                           Exe = 'brave.exe';   Paths = @('BraveSoftware\Brave-Browser\Application\brave.exe');         Page = 'brave://extensions' },
+    @{ Key = 'brave-beta';    Name = 'Brave Beta';           Dir = "$Local\BraveSoftware\Brave-Browser-Beta\User Data"; Reg = 'Software\Chromium';                           Exe = '';            Paths = @('BraveSoftware\Brave-Browser-Beta\Application\brave.exe');    Page = 'brave://extensions' },
+    @{ Key = 'brave-nightly'; Name = 'Brave Nightly';        Dir = "$Local\BraveSoftware\Brave-Browser-Nightly\User Data"; Reg = 'Software\Chromium';                           Exe = '';            Paths = @('BraveSoftware\Brave-Browser-Nightly\Application\brave.exe'); Page = 'brave://extensions' },
     @{ Key = 'edge';          Name = 'Microsoft Edge';       Dir = "$Local\Microsoft\Edge\User Data";                   Reg = 'Software\Microsoft\Edge';                     Exe = 'msedge.exe';  Paths = @('Microsoft\Edge\Application\msedge.exe');                    Page = 'edge://extensions' },
     @{ Key = 'edge-beta';     Name = 'Microsoft Edge Beta';  Dir = "$Local\Microsoft\Edge Beta\User Data";              Reg = 'Software\Microsoft\Edge';                     Exe = '';            Paths = @('Microsoft\Edge Beta\Application\msedge.exe');               Page = 'edge://extensions' },
     @{ Key = 'edge-dev';      Name = 'Microsoft Edge Dev';   Dir = "$Local\Microsoft\Edge Dev\User Data";               Reg = 'Software\Microsoft\Edge';                     Exe = '';            Paths = @('Microsoft\Edge Dev\Application\msedge.exe');                Page = 'edge://extensions' },

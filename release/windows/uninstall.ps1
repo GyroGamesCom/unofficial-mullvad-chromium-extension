@@ -37,7 +37,8 @@ $KeyLog = Join-Path $InstallRoot 'registry-keys.txt'
 $Helper = Join-Path $InstallDir 'mullvad-browser-host.exe'
 
 # Host keys under every vendor key install.ps1 may have used (also covers
-# an install whose key log was lost).
+# an install whose key log was lost). The BraveSoftware keys are no longer
+# written (Brave reads the Chromium key) but older installers created them.
 $VendorKeys = @(
     'Software\Google\Chrome',
     'Software\Google\Chrome SxS',
@@ -69,10 +70,10 @@ function Pause-BeforeExit {
 $KeyNames = @{
     'Software\Google\Chrome'                       = 'Google Chrome (also Beta, Dev and Opera)'
     'Software\Google\Chrome SxS'                   = 'Google Chrome Canary'
-    'Software\Chromium'                            = 'Chromium'
-    'Software\BraveSoftware\Brave-Browser'         = 'Brave'
-    'Software\BraveSoftware\Brave-Browser-Beta'    = 'Brave Beta'
-    'Software\BraveSoftware\Brave-Browser-Nightly' = 'Brave Nightly'
+    'Software\Chromium'                            = 'Chromium and Brave (also Beta and Nightly)'
+    'Software\BraveSoftware\Brave-Browser'         = 'Brave (key written by installers up to 0.17.0; Brave does not read it)'
+    'Software\BraveSoftware\Brave-Browser-Beta'    = 'Brave Beta (key written by installers up to 0.17.0)'
+    'Software\BraveSoftware\Brave-Browser-Nightly' = 'Brave Nightly (key written by installers up to 0.17.0)'
     'Software\Microsoft\Edge'                      = 'Microsoft Edge (also Beta and Dev)'
     'Software\Vivaldi'                             = 'Vivaldi'
 }

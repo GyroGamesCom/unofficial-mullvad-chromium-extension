@@ -608,7 +608,7 @@ reports.
   ```text
   macOS:   ~/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts/net.mullvad.browser_vpn.json
   Linux:   ~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/net.mullvad.browser_vpn.json
-  Windows: HKCU\Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\net.mullvad.browser_vpn
+  Windows: HKCU\Software\Chromium\NativeMessagingHosts\net.mullvad.browser_vpn
   ```
 
 - macOS: remove the quarantine flag and reinstall (see [macOS](#macos)).
@@ -799,9 +799,12 @@ document them.
   holds its full path, and `path` inside it is relative to the manifest's
   folder. Keys written: `Google\Chrome` (Chrome, Beta and Dev; also for
   Opera, on the unverified assumption that it reads that key),
-  `Google\Chrome SxS` (Canary), `Chromium`, `Microsoft\Edge` (Edge, Beta and
-  Dev; Edge also falls back to the Chromium and Chrome keys), `BraveSoftware\Brave-Browser` (and
-  `-Beta`, `-Nightly`) and `Vivaldi`. The keys created are listed in
+  `Google\Chrome SxS` (Canary), `Chromium` (Chromium, and Brave with its
+  Beta and Nightly channels), `Microsoft\Edge` (Edge, Beta and Dev; Edge
+  also falls back to the Chromium and Chrome keys) and `Vivaldi`. Brave on
+  Windows does not read a `BraveSoftware\Brave-Browser` key: Brave 158 found
+  the helper under the Chromium key (and under the Chrome key) and not under
+  that one; Beta and Nightly were not checked. The keys created are listed in
   `%LOCALAPPDATA%\MullvadBrowserVPN\registry-keys.txt` so the uninstaller
   removes exactly those.
 
