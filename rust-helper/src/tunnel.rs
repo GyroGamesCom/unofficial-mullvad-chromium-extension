@@ -126,10 +126,19 @@ pub struct TunnelManager {
     dns_block_mask: u8,
     /// The SOCKS5 listening socket, bound once per `connect` (see
     /// [`TunnelManager::prepare_proxy`]) and kept across its attempts.
-    proxy_socket: Option<std::net::TcpListener>,
+    proxy_socket: Option<ProxySocket>,
     /// Why the last connection died on its own, until the next connect or
     /// disconnect.
     failure: Option<String>,
+}
+
+/// The SOCKS5 listening socket of a `connect`.
+enum ProxySocket {
+    /// Bound and listening, not yet registered with the runtime
+    /// ([`TunnelManager::prepare_proxy`] also runs outside one).
+    Bound(std::net::TcpListener),
+    /// Registered with the runtime; each attempt's server holds a clone.
+    Listening(Arc<TcpListener>),
 }
 
 impl TunnelManager {
@@ -162,8 +171,26 @@ impl TunnelManager {
     pub fn prepare_proxy(&mut self) -> Result<u16> {
         let listener = bind_proxy_listener(0)?;
         let port = listener.local_addr()?.port();
-        self.proxy_socket = Some(listener);
+        self.proxy_socket = Some(ProxySocket::Bound(listener));
         Ok(port)
+    }
+
+    /// The SOCKS5 listener for a connection attempt: the prepared socket
+    /// (or, without one, a new socket on `port`), registered with the
+    /// runtime on first use and shared by every later attempt.
+    ///
+    /// The socket is never duplicated. A listener made from a `try_clone`
+    /// of it does not work on Windows: the runtime is not told about new
+    /// connections on the duplicate, so `accept` returned only when the
+    /// *next* connection arrived and the browser's requests went unanswered.
+    fn proxy_listener(&mut self, port: u16) -> std::io::Result<Arc<TcpListener>> {
+        let listener = match self.proxy_socket.take() {
+            Some(ProxySocket::Listening(listener)) => listener,
+            Some(ProxySocket::Bound(socket)) => Arc::new(TcpListener::from_std(socket)?),
+            None => Arc::new(TcpListener::from_std(bind_proxy_listener(port)?)?),
+        };
+        self.proxy_socket = Some(ProxySocket::Listening(listener.clone()));
+        Ok(listener)
     }
 
     /// Check whether the connection is still alive. When one of its tasks
@@ -446,11 +473,9 @@ impl TunnelManager {
     ) -> Result<()> {
         let netstack = tunnel.netstack();
         let dns = MullvadDns::new(netstack.clone(), params.dns_server);
-        let listener = match &self.proxy_socket {
-            Some(socket) => socket.try_clone().and_then(TcpListener::from_std),
-            None => bind_proxy_listener(params.proxy_port).and_then(TcpListener::from_std),
-        }
-        .with_context(|| format!("failed to bind SOCKS5 port {}", params.proxy_port))?;
+        let listener = self
+            .proxy_listener(params.proxy_port)
+            .with_context(|| format!("failed to bind SOCKS5 port {}", params.proxy_port))?;
         let options = socks::ServeOptions {
             guard: Some(crate::peercred::PeerGuard::global()),
             dead: Some(tunnel.health()),
@@ -1370,6 +1395,51 @@ mod tests {
         let port = manager.prepare_proxy().unwrap();
         assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
         runtime.block_on(manager.disconnect());
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+    }
+
+    /// Every attempt of a `connect` serves the same registered listener (no
+    /// duplicated socket, see `proxy_listener`), and a connection that
+    /// arrives after an earlier attempt's server was aborted is accepted.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn proxy_listener_is_shared_by_attempts_and_accepts() {
+        use tokio::io::AsyncReadExt;
+        let mut manager = TunnelManager::new();
+        let port = manager.prepare_proxy().unwrap();
+        let first = manager.proxy_listener(port).unwrap();
+        let abandoned = tokio::spawn({
+            let listener = first.clone();
+            async move {
+                let _ = listener.accept().await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        abandoned.abort();
+        let _ = abandoned.await;
+
+        let second = manager.proxy_listener(port).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "one listener per connect");
+        let client = std::thread::spawn(move || {
+            use std::io::Write;
+            // Connect while the server is already waiting in `accept`.
+            std::thread::sleep(Duration::from_millis(200));
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream.write_all(b"hi").unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+        });
+        let greeting = tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut stream, _) = second.accept().await.unwrap();
+            let mut greeting = [0u8; 2];
+            stream.read_exact(&mut greeting).await.unwrap();
+            greeting
+        })
+        .await
+        .expect("the connection is accepted and read without waiting for another one");
+        assert_eq!(&greeting, b"hi");
+        client.join().unwrap();
+
+        drop((first, second));
+        manager.disconnect().await;
         assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
     }
 

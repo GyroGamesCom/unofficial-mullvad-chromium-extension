@@ -56,12 +56,21 @@ pub async fn serve(listener: TcpListener, netstack: Arc<NetStack>, dns: Arc<Mull
     serve_with(listener, netstack, dns, ServeOptions::default()).await
 }
 
-pub async fn serve_with(
-    listener: TcpListener,
+/// Serve SOCKS5 clients of `listener` until the task is aborted.
+///
+/// The listener may be owned or shared (`Arc<TcpListener>`). The tunnel
+/// manager shares one: the socket then stays bound, and registered with
+/// the runtime exactly once, while the servers of successive connection
+/// attempts come and go.
+pub async fn serve_with<L>(
+    listener: L,
     netstack: Arc<NetStack>,
     dns: Arc<MullvadDns>,
     options: ServeOptions,
-) {
+) where
+    L: std::borrow::Borrow<TcpListener>,
+{
+    let listener = listener.borrow();
     let slots = Arc::new(Semaphore::new(options.max_clients.max(1)));
     let mut backoff = ACCEPT_BACKOFF_MIN;
     loop {
